@@ -250,3 +250,72 @@ describe("planning: identity, days and timeline", () => {
     expect(await refused(async () => q("max", "update conference_timeline_items set conference_id = $2 where conference_id = $1 and title = 'Ask Mia'", [conf, other]))).toBe(true);
   });
 });
+
+describe("agenda: sessions and outlines", () => {
+  let conf: string, day1: string, otherDay: string;
+  let opening: string, other: string;
+
+  const insertSession = (who: string, title: string, extra = "", params: unknown[] = []) =>
+    commit<{ id: string }>(who, `insert into conference_sessions (conference_id, day_id, title, starts_at, ends_at${extra ? ", " + extra.split("=")[0] : ""})
+      values ($1, $2, $3, '09:00', '10:00'${extra ? ", $4" : ""}) returning id`, [conf, day1, title, ...params]);
+
+  beforeAll(async () => {
+    conf = await newConference();
+    // Ben runs the agenda; Sol is on the OC (logistics); Ana facilitates.
+    for (const [who, key] of [["ben", "agenda"], ["sol", "logistics"]] as const) {
+      const app = (await commit<{ id: string }>(who, "select apply_to_oc($1, $2) as id", [conf, await roleId(conf, key)]))[0].id;
+      await commit("max", "select decide_oc_application($1, 'accepted')", [app]);
+    }
+    await commit("max", "insert into conference_members (conference_id, user_id, role) values ($1, $2, 'facilitator')", [conf, u.ana]);
+    day1 = (await db.query<{ id: string }>("select id from conference_days where conference_id = $1 and day_index = 1", [conf])).rows[0].id;
+    otherDay = (await db.query<{ id: string }>("select id from conference_days where conference_id <> $1 limit 1", [conf])).rows[0].id;
+    opening = (await insertSession("ben", "Opening", "facilitator_1=", [u.ana]))[0].id;
+    other = (await insertSession("max", "MCP Election"))[0].id;
+  });
+
+  it("admins and the Agenda role add sessions; other OC members, facilitators and LCs don't", async () => {
+    for (const who of ["sol", "ana", "nora", "pia", "owen"]) {
+      expect(await refused(async () => q(who, "insert into conference_sessions (conference_id, day_id, title, starts_at, ends_at) values ($1, $2, 'X', '11:00', '12:00')", [conf, day1])), who).toBe(true);
+    }
+    expect((await db.query("select count(*)::int as n from conference_sessions where conference_id = $1", [conf])).rows[0]).toEqual({ n: 2 });
+  });
+
+  it("the team sees the agenda and outlines; LCs and other MCs see nothing", async () => {
+    await commit("ana", "insert into conference_session_blocks (session_id, starts_at, ends_at, topic) values ($1, '09:00', '09:50', 'Welcome'), ($1, '09:50', '10:00', 'Compulsory buffer')", [opening]);
+    for (const who of ["max", "mia", "ben", "sol", "ana"]) {
+      expect(await q(who, "select count(*)::int as n from conference_sessions where conference_id = $1", [conf]), who).toEqual([{ n: 2 }]);
+      expect(await q(who, "select count(*)::int as n from conference_session_blocks where session_id = $1", [opening]), who).toEqual([{ n: 2 }]);
+    }
+    for (const who of ["nora", "pia", "lia", "owen"]) {
+      expect(await q(who, "select count(*)::int as n from conference_sessions where conference_id = $1", [conf]), who).toEqual([{ n: 0 }]);
+      expect(await q(who, "select count(*)::int as n from conference_session_blocks where session_id = $1", [opening]), who).toEqual([{ n: 0 }]);
+      expect(await q(who, "select session_conference($1) as c", [opening]), who).toEqual([{ c: null }]);
+    }
+  });
+
+  it("a facilitator edits their own session's content and outline, not other sessions or who facilitates", async () => {
+    await commit("ana", "update conference_sessions set objective = 'Set the tone', ppt_done = true where id = $1", [opening]);
+    expect((await db.query("select objective, ppt_done from conference_sessions where id = $1", [opening])).rows[0]).toEqual({ objective: "Set the tone", ppt_done: true });
+    expect(await refused(async () => q("ana", "update conference_sessions set facilitator_1 = null where id = $1", [opening]))).toBe(true);
+    expect(await refused(async () => q("ana", "update conference_sessions set facilitator_text = 'Someone' where id = $1", [opening]))).toBe(true);
+    await commit("ana", "update conference_sessions set notes = 'mine now' where id = $1", [other]);
+    expect(await refused(async () => q("ana", "insert into conference_session_blocks (session_id, starts_at, ends_at) values ($1, '09:00', '09:10')", [other]))).toBe(true);
+    // Sol (OC, not agenda) edits nothing.
+    await commit("sol", "update conference_sessions set title = 'Hijacked' where conference_id = $1", [conf]);
+    await commit("sol", "delete from conference_session_blocks where session_id = $1", [opening]);
+    expect((await db.query("select count(*)::int as n from conference_sessions where title = 'Hijacked' or notes = 'mine now'")).rows[0]).toEqual({ n: 0 });
+    expect((await db.query("select count(*)::int as n from conference_session_blocks where session_id = $1", [opening])).rows[0]).toEqual({ n: 2 });
+  });
+
+  it("the Agenda role moves sessions and reassigns facilitators, but only to the team or the MC", async () => {
+    await commit("ben", "update conference_sessions set starts_at = '10:00', ends_at = '11:30' where id = $1", [other]);
+    await commit("ben", "update conference_sessions set facilitator_1 = $2, facilitator_2 = $3 where id = $1", [other, u.ana, u.mia]);
+    expect((await db.query("select starts_at::text, facilitator_1, facilitator_2 from conference_sessions where id = $1", [other])).rows[0])
+      .toEqual({ starts_at: "10:00:00", facilitator_1: u.ana, facilitator_2: u.mia });
+    expect(await refused(async () => q("ben", "update conference_sessions set facilitator_2 = $2 where id = $1", [other, u.nora]))).toBe(true);
+    expect(await refused(async () => q("ben", "update conference_sessions set day_id = $2 where id = $1", [other, otherDay]))).toBe(true);
+    expect(await refused(async () => q("ben", "update conference_sessions set ends_at = '09:00' where id = $1", [other]))).toBe(true);
+    await commit("ben", "delete from conference_sessions where id = $1", [other]);
+    expect((await db.query("select count(*)::int as n from conference_sessions where id = $1", [other])).rows[0]).toEqual({ n: 0 });
+  });
+});

@@ -99,6 +99,12 @@ beforeAll(async () => {
     const app = await asUserCommit(db, applicant, async () => (await db.query<{ id: string }>(
       "select apply_to_oc($1, $2, null, null, 'Private motivation') as id", [conf, role])).rows[0].id);
     await asUserCommit(db, mcp, () => db.query("select decide_oc_application($1, 'accepted', 'Private reviewer note')", [app]));
+    // A session on day 1, facilitated by the OC member, with a two-block outline.
+    const session = await asUserCommit(db, mcp, async () => (await db.query<{ id: string }>(
+      `insert into conference_sessions (conference_id, day_id, title, starts_at, ends_at, facilitator_1)
+       select $1, id, 'Matrix session', '09:00', '10:00', $2 from conference_days where conference_id = $1 and day_index = 1 returning id`, [conf, applicant])).rows[0].id);
+    await asUserCommit(db, applicant, () => db.query(
+      "insert into conference_session_blocks (session_id, starts_at, ends_at, topic) values ($1, '09:00', '09:50', 'Content'), ($1, '09:50', '10:00', 'Compulsory buffer')", [session]));
   }
   actors.push({ id: await createUser(db, 'matrix-outsider'), role: 'outsider' }, { id: null, role: 'signed-out' });
   // Server-only token tables contain one distinct fake connection per user;
@@ -152,6 +158,11 @@ function expected(table: string, row: Row, a: Actor): boolean {
     case 'conference_oc_applications': return confAdmin(conferenceOf(row), a);
     case 'conference_days': return confVisible(conferenceOf(row), a);
     case 'conference_timeline_items': return confAdmin(conferenceOf(row), a) || confMember(row.conference_id, a);
+    case 'conference_sessions': return confAdmin(conferenceOf(row), a) || confMember(row.conference_id, a);
+    case 'conference_session_blocks': {
+      const session = seeded.get('conference_sessions')!.find(x => x.id === row.session_id)!;
+      return confAdmin(conferenceOf(session), a) || confMember(session.conference_id, a);
+    }
     default: return false;
   }
 }
@@ -256,11 +267,14 @@ const readCases = {
   auth_uid_shares_sub_project: 'select auth_uid_shares_sub_project($4) as value',
   can_approve_template: 'select can_approve_template($1, $3) as value',
   can_manage_member: 'select can_manage_member($1, $4) as value',
+  can_edit_session: 'select can_edit_session($7) as value',
+  can_manage_agenda: 'select can_manage_agenda($7) as value',
   can_plan_conference: 'select can_plan_conference($7) as value',
   can_see_conference: 'select can_see_conference($7) as value',
   conference_applications: 'select * from conference_applications($7)',
   conference_people: 'select * from conference_people($7)',
   conference_role_key: 'select conference_role_key($7) as value',
+  session_conference: 'select session_conference($7) as value',
   can_manage_sub_project: 'select can_manage_sub_project($7) as value',
   can_manage_tabling_slot: 'select can_manage_tabling_slot($7) as value',
   can_read_finance: 'select can_read_finance($1) as value',
@@ -335,8 +349,8 @@ function assertRead(name: string, rows: Row[], a: Actor, s: Site) {
     case 'can_manage_sub_project': case 'can_manage_tabling_slot': case 'has_pending_project_invite': case 'is_app_moderator': return scalar(false);
     // Conference reads against a conference that doesn't exist: nothing, for anyone.
     // Real conferences are covered by "conference reads" below.
-    case 'can_plan_conference': case 'can_see_conference': case 'is_conference_admin': case 'is_conference_mc': case 'is_conference_member': return scalar(false);
-    case 'conference_role_key': return scalar(null);
+    case 'can_edit_session': case 'can_manage_agenda': case 'can_plan_conference': case 'can_see_conference': case 'is_conference_admin': case 'is_conference_mc': case 'is_conference_member': return scalar(false);
+    case 'conference_role_key': case 'session_conference': return scalar(null);
     case 'conference_applications': case 'conference_people': return empty();
     case 'my_oc_applications': return expect(rows).toEqual(seeded.get('conference_oc_applications')!.filter(r => r.user_id === a.id).map(r => ({ id: r.id })));
     case 'lc_oc_applicants': return expect(rows.map(r => r.application_id)).toEqual(lcp ? seeded.get('conference_oc_applications')!.filter(r => r.project_id === s.lc.id).map(r => r.id) : []);

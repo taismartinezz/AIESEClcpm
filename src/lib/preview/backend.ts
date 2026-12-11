@@ -321,7 +321,7 @@ function rpc(name: string, args: Row): Response {
       t.conference_oc_roles.push(...ocRolesFor(id, () => crypto.randomUUID()));
       return json(id);
     }
-    case "can_plan_conference": return json(true);
+    case "can_plan_conference": case "can_manage_agenda": case "can_edit_session": return json(true);
     case "seed_conference_plan": return json(0);
     case "apply_to_oc": {
       const id = crypto.randomUUID();

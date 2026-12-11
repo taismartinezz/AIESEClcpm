@@ -131,3 +131,76 @@ test.describe('Conferences: identity, days and timeline', () => {
     await expect(page.getByRole('button', { name: /^Edit/ })).toHaveCount(0)
   })
 })
+
+test.describe('Conferences: agenda and session outlines', () => {
+  const base = { ...CONF, status: 'planning' }
+  const days = [{ id: 'd1', conference_id: 'conf-1', day_index: 1, date: '2027-03-11', theme: 'Own your why', focus: null, content: null, currents_track: null, key_message: null }]
+  const session = (id: string, title: string, f1: string | null) => ({
+    id, conference_id: 'conf-1', day_id: 'd1', title, starts_at: '09:00:00', ends_at: '10:00:00', kind: 'plenary', audience: 'all', room: null,
+    facilitator_1: f1, facilitator_2: null, facilitator_text: null, element: null, mood: null,
+    outline_done: true, dry_run: false, ppt_done: false, wet_run: false, final_ppt_linked: false, needs_sent: false,
+    slides_url: null, notes: null, objective: 'Set the tone', key_takeaways: null, methodology: null, materials: null,
+  })
+
+  test('the Agenda role adds a session by clicking an empty slot', async ({ page }) => {
+    await setupAuthMocks(page, 'member', {
+      tables: { conferences: [base], conference_oc_roles: [ROLE], conference_days: days, conference_sessions: [session('s1', 'Opening', null)] },
+      rpc: { is_conference_admin: false, is_conference_member: true, conference_role_key: 'agenda', conference_people: [] },
+    })
+    await recordWrites(page)
+    await page.goto('/conferences/conf-1')
+    await page.getByRole('tab', { name: 'Agenda' }).click({ timeout: 15000 })
+    await expect(page.getByRole('button', { name: /^Opening, 09:00 to 10:00/ })).toBeVisible()
+    const grid = page.getByRole('list', { name: 'Day 1 sessions' })
+    const box = (await grid.boundingBox())!
+    await page.mouse.click(box.x + box.width / 2, box.y + 14 * 4 * 6 + 2)        // 14:00
+    await expect(page.getByRole('dialog', { name: 'Add a session' })).toBeVisible()
+    await expect(page.getByLabel('Starts')).toHaveValue('14:00')
+    await page.getByLabel('Title').fill('Strategic Thinking')
+    await page.getByRole('button', { name: 'Save' }).click()
+    await expect.poll(async () => page.evaluate(() => (window as unknown as { __writes: { url: string; body: string }[] }).__writes
+      .find((w) => w.url.includes('/rest/v1/conference_sessions'))?.body ?? '')).toContain('"title":"Strategic Thinking"')
+  })
+
+  test('the Agenda role drags a session to a new time', async ({ page }) => {
+    await setupAuthMocks(page, 'member', {
+      tables: { conferences: [base], conference_oc_roles: [ROLE], conference_days: days, conference_sessions: [session('s1', 'Opening', null)] },
+      rpc: { is_conference_admin: true, is_conference_member: false, conference_role_key: null, conference_people: [] },
+    })
+    await recordWrites(page)
+    await page.goto('/conferences/conf-1')
+    await page.getByRole('tab', { name: 'Agenda' }).click({ timeout: 15000 })
+    const block = page.getByRole('button', { name: /^Opening, 09:00 to 10:00/ })
+    const b = (await block.boundingBox())!
+    await page.mouse.move(b.x + 20, b.y + 10)
+    await page.mouse.down()
+    for (let i = 1; i <= 8; i++) await page.mouse.move(b.x + 20, b.y + 10 + i * 7)     // 56px = 4 rows = 1 hour
+    await page.mouse.up()
+    await expect(page.getByRole('button', { name: /^Opening, 10:00 to 11:00/ })).toBeVisible()
+    await expect.poll(async () => page.evaluate(() => (window as unknown as { __writes: { method: string; url: string; body: string }[] }).__writes
+      .find((w) => w.method === 'PATCH' && w.url.includes('/rest/v1/conference_sessions'))?.body ?? '')).toBe('{"starts_at":"10:00","ends_at":"11:00"}')
+  })
+
+  test('a facilitator edits their own outline and only reads the others', async ({ page }) => {
+    await setupAuthMocks(page, 'member', {
+      tables: { conferences: [base], conference_oc_roles: [ROLE], conference_days: days, conference_sessions: [session('s1', 'Opening', 'mock-user-id')], conference_session_blocks: [] },
+      rpc: { is_conference_admin: false, is_conference_member: true, conference_role_key: null, conference_people: [] },
+    })
+    await page.goto('/conferences/conf-1/sessions/s1')
+    await expect(page.getByLabel('Objective')).toHaveValue('Set the tone', { timeout: 15000 })
+    await expect(page.getByRole('button', { name: 'Save outline' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Add block' })).toBeVisible()
+  })
+
+  test("someone else's session is read-only for a facilitator", async ({ page }) => {
+    await setupAuthMocks(page, 'member', {
+      tables: { conferences: [base], conference_oc_roles: [ROLE], conference_days: days, conference_sessions: [session('s2', 'Closing', 'someone-else')], conference_session_blocks: [] },
+      rpc: { is_conference_admin: false, is_conference_member: true, conference_role_key: null, conference_people: [] },
+    })
+    await page.goto('/conferences/conf-1/sessions/s2')
+    await expect(page.getByLabel('Objective')).toHaveValue('Set the tone', { timeout: 15000 })
+    await expect(page.getByLabel('Objective')).not.toBeEditable()
+    await expect(page.getByRole('button', { name: 'Save outline' })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Add block' })).toHaveCount(0)
+  })
+})

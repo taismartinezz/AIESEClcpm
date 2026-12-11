@@ -138,3 +138,23 @@ test('the demo WNCo 2027 shows its identity, days and timeline', async ({ page }
   if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/timeline.png`, fullPage: true })
   expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1)
 })
+
+test('the demo agenda lays out parallel sessions, tracks prep and opens an outline', async ({ page }) => {
+  await page.goto('/conferences/41000000-0000-4000-8000-000000000001')
+  await page.getByRole('tab', { name: 'Agenda' }).click()
+  await expect(page.getByRole('button', { name: /^Opening, 09:00 to 10:00/ })).toBeVisible()
+  const boxes = await Promise.all(['oGV', 'iGT', 'TM'].map(async (fn) => page.getByRole('button', { name: new RegExp(`^Functional: ${fn},`) }).boundingBox()))
+  expect(new Set(boxes.map((b) => Math.round(b!.x))).size).toBe(3)          // side by side
+  expect(new Set(boxes.map((b) => Math.round(b!.y))).size).toBe(1)          // same time
+  if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/agenda.png`, fullPage: true })
+  await page.getByRole('tab', { name: 'Sessions' }).click()
+  await expect(page.getByText(/Prep \d+% done/)).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Facilitator load' })).toBeVisible()
+  if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/sessions.png`, fullPage: true })
+  await page.getByRole('link', { name: 'Opening' }).click()
+  await expect(page.getByLabel('Objective')).toHaveValue(/Set the tone/)
+  await expect(page.getByText('60 of 60 minutes planned.')).toBeVisible()
+  await expect(page.getByText(/End with the compulsory buffer|The blocks add up/)).toHaveCount(0)   // ends with the buffer, adds up
+  await expect(page.getByLabel('Outline')).toBeChecked()
+  if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/session.png`, fullPage: true })
+})

@@ -69,7 +69,8 @@ export default function ConferencesPage() {
   return (
     <div className="flex flex-col h-full">
       <PageHeader title="Conferences" subtitle="FallCo, WNCo, SpringCo and the Summer LCP Conference: apply for the OC, register, and follow your applications." />
-      <div className="flex-1 overflow-auto" style={{ padding: "20px clamp(16px, 3vw, 28px)", maxWidth: 1100, width: "100%", display: "flex", flexDirection: "column", gap: 16 }}>
+      <div className="flex-1 overflow-auto">
+        <div style={{ padding: "20px clamp(16px, 3vw, 28px)", maxWidth: 1100, width: "100%", display: "flex", flexDirection: "column", gap: 16 }}>
         {!isSupabaseConfigured ? (
           <NeedsDatabase what="Conferences">Your MC&apos;s conferences, OC applications and registration.</NeedsDatabase>
         ) : (
@@ -156,6 +157,7 @@ export default function ConferencesPage() {
             )}
           </>
         )}
+        </div>
       </div>
       {applying && (
         <ApplyForm conference={applying} roles={roles.filter((r) => r.conference_id === applying.id)} projectId={projectId}

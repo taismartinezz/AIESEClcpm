@@ -88,5 +88,39 @@ export function buildPreviewConferences(now: Date, lc: string, me: string): Tabl
     const done = dates.ends_on < today && t.title !== "Budget";
     return { id: cid(46, i + 1), conference_id: conf, track: t.track, title: t.title, ...dates, owner_id: t.track === "agenda" ? people[1].id : t.track === "oc" ? people[0].id : null, done, sort_order: i + 1, created_at: iso };
   });
-  return { mcs, mc_members, conferences, conference_oc_roles, conference_members, conference_oc_applications, conference_days, conference_timeline_items } as Tables;
+  const flags = (n: number) => ({
+    outline_done: n > 0, dry_run: n > 1, ppt_done: n > 2, wet_run: n > 3, final_ppt_linked: n > 4, needs_sent: n > 5,
+  });
+  const ses = (n: number, day: number, title: string, starts_at: string, ends_at: string, kind: string, extra: Partial<Row> = {}, prep = 0) => ({
+    id: cid(47, n), conference_id: conf, day_id: cid(45, day + 1), title, starts_at, ends_at, kind, audience: "all", room: kind === "functional" ? null : "Main hall",
+    facilitator_1: null, facilitator_2: null, facilitator_text: null, element: null, mood: null, slides_url: null, notes: null,
+    objective: null, key_takeaways: null, methodology: null, materials: null, ...flags(prep), created_at: iso, updated_at: iso, ...extra,
+  });
+  const conference_sessions = [
+    ses(1, 1, "Opening", "09:00", "10:00", "plenary", { facilitator_1: people[0].id, element: "fire", mood: "endorphin",
+      objective: "Set the tone: this is the start of their term, and they own it.", key_takeaways: "Why this conference matters.\nWhat Own It means.",
+      methodology: "Energiser, story, the three days at a glance." }, 4),
+    ses(2, 1, "MCP Election", "10:15", "12:30", "special_event", { facilitator_text: "Chair team (sample)" }, 2),
+    ses(3, 1, "Lunch", "12:30", "13:30", "meal"),
+    ses(4, 1, "Go with US", "13:30", "15:00", "lead", { facilitator_1: people[1].id, element: "water", mood: "oxytocin" }, 3),
+    ses(5, 1, "Break", "15:00", "15:30", "break"),
+    ses(6, 1, "Functional: oGV", "15:30", "17:00", "functional", { audience: "fn:oGV", facilitator_1: people[1].id }, 1),
+    ses(7, 1, "Functional: iGT", "15:30", "17:00", "functional", { audience: "fn:iGT" }, 0),
+    ses(8, 1, "Functional: TM", "15:30", "17:00", "functional", { audience: "fn:TM" }, 0),
+    ses(9, 2, "OD Model", "09:00", "10:30", "capacity_building", { facilitator_1: people[0].id, facilitator_2: people[1].id, element: "earth", mood: "serotonin" }, 2),
+    ses(10, 2, "Strategic Thinking", "11:00", "12:30", "capacity_building", { facilitator_1: people[1].id }, 1),
+    ses(11, 2, "Lunch", "12:30", "13:30", "meal"),
+    ses(12, 3, "Passing the Torch", "10:00", "12:00", "special_event", { audience: "currents", facilitator_1: people[0].id, mood: "oxytocin" }, 5),
+    ses(13, 3, "Closing", "16:00", "17:00", "plenary", { facilitator_1: people[0].id, element: "fire", mood: "dopamine" }, 6),
+  ];
+  const conference_session_blocks = [
+    { id: cid(48, 1), session_id: cid(47, 1), starts_at: "09:00", ends_at: "09:10", topic: "Energiser", method: "Whole room", notes: null, sort_order: 0, created_at: iso },
+    { id: cid(48, 2), session_id: cid(47, 1), starts_at: "09:10", ends_at: "09:35", topic: "Why we're here", method: "Story", notes: null, sort_order: 1, created_at: iso },
+    { id: cid(48, 3), session_id: cid(47, 1), starts_at: "09:35", ends_at: "09:50", topic: "The three days", method: "Slides", notes: null, sort_order: 2, created_at: iso },
+    { id: cid(48, 4), session_id: cid(47, 1), starts_at: "09:50", ends_at: "10:00", topic: "Compulsory buffer", method: null, notes: null, sort_order: 3, created_at: iso },
+  ];
+  return {
+    mcs, mc_members, conferences, conference_oc_roles, conference_members, conference_oc_applications, conference_days, conference_timeline_items,
+    conference_sessions, conference_session_blocks,
+  } as Tables;
 }
