@@ -92,3 +92,42 @@ test.describe('Conferences: OC smoke', () => {
     await expect(page.getByRole('button', { name: 'Apply for the OC' })).toHaveCount(0)
   })
 })
+
+test.describe('Conferences: identity, days and timeline', () => {
+  const base = { ...CONF, status: 'planning', main_message: 'Own It', objective_cultural: 'One national team' }
+  const days = [
+    { id: 'd0', conference_id: 'conf-1', day_index: 0, date: '2027-03-10', theme: null, focus: null, content: null, currents_track: null, key_message: null },
+    { id: 'd1', conference_id: 'conf-1', day_index: 1, date: '2027-03-11', theme: 'Own your why', focus: null, content: null, currents_track: null, key_message: null },
+  ]
+  const timeline = [
+    { id: 't1', conference_id: 'conf-1', track: 'agenda', title: 'Budget', starts_on: '2020-01-01', ends_on: '2020-01-10', owner_id: null, done: false, sort_order: 1 },
+    { id: 't2', conference_id: 'conf-1', track: 'icomm', title: 'Takeover', starts_on: '2099-03-10', ends_on: '2099-03-13', owner_id: null, done: false, sort_order: 2 },
+  ]
+
+  test('the OC sees identity, day cards and a timeline with the overdue item flagged', async ({ page }) => {
+    await setupAuthMocks(page, 'member', {
+      tables: { conferences: [base], conference_oc_roles: [ROLE], conference_days: days, conference_timeline_items: timeline },
+      rpc: { is_conference_admin: false, is_conference_member: true, conference_role_key: 'agenda', conference_people: [] },
+    })
+    await page.goto('/conferences/conf-1')
+    await expect(page.getByText('Own It')).toBeVisible({ timeout: 15000 })
+    await expect(page.getByRole('article', { name: 'Day 1' })).toContainText('Own your why')
+    await expect(page.getByRole('article', { name: 'Arrival' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Edit Day 1' })).toBeVisible()        // the OC edits days
+    await page.getByRole('tab', { name: 'Timeline' }).click()
+    await expect(page.getByText('1 overdue')).toBeVisible()
+    await expect(page.getByRole('button', { name: /^Budget: .*overdue$/ })).toBeVisible()
+  })
+
+  test('an LC member sees identity and days but no timeline and no edit buttons', async ({ page }) => {
+    await setupAuthMocks(page, 'member', {
+      tables: { conferences: [base], conference_oc_roles: [ROLE], conference_days: days },
+      rpc: { is_conference_admin: false, is_conference_member: false, conference_role_key: null, conference_people: [] },
+    })
+    await page.goto('/conferences/conf-1')
+    await expect(page.getByText('Own It')).toBeVisible({ timeout: 15000 })
+    await expect(page.getByRole('article', { name: 'Day 1' })).toBeVisible()
+    await expect(page.getByRole('tab', { name: 'Timeline' })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: /^Edit/ })).toHaveCount(0)
+  })
+})

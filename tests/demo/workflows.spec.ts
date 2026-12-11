@@ -127,3 +127,14 @@ test('the president has one menu (no "More"), and collapsing the sidebar is reme
   await page.getByRole('button', { name: 'Expand sidebar', exact: true }).click()
   expect(await page.evaluate(() => localStorage.getItem('aiesec_nav_collapsed'))).toBe('false')
 })
+
+test('the demo WNCo 2027 shows its identity, days and timeline', async ({ page }) => {
+  await page.goto('/conferences/41000000-0000-4000-8000-000000000001')
+  await expect(page.getByText('Own It', { exact: true })).toBeVisible()
+  await expect(page.getByRole('article', { name: 'Day 2' })).toContainText('Own your role')
+  await page.getByRole('tab', { name: 'Timeline' }).click()
+  await expect(page.getByRole('table', { name: 'Timeline chart' })).toBeVisible()
+  await expect(page.getByText(/overdue/).first()).toBeVisible()
+  if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/timeline.png`, fullPage: true })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1)
+})

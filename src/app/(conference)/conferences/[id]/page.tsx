@@ -11,8 +11,9 @@ import { kindLabel, statusLabel } from "@/lib/conferences";
 import { useConference } from "@/components/conferences/useConference";
 import OverviewTab from "@/components/conferences/OverviewTab";
 import OcTab from "@/components/conferences/OcTab";
+import TimelineTab from "@/components/conferences/TimelineTab";
 
-type Tab = "overview" | "oc";
+type Tab = "overview" | "oc" | "timeline";
 
 export default function ConferencePage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
@@ -26,6 +27,8 @@ export default function ConferencePage({ params }: { params: Promise<{ id: strin
   const tabs: { id: Tab; label: string }[] = [
     { id: "overview", label: "Overview" },
     { id: "oc", label: "OC" },
+    // The prep plan is the OC's working space.
+    ...(access.admin || access.member ? [{ id: "timeline" as const, label: "Timeline" }] : []),
   ];
 
   return (
@@ -50,6 +53,7 @@ export default function ConferencePage({ params }: { params: Promise<{ id: strin
             <div style={{ marginTop: 16 }}>
               {tab === "overview" && <OverviewTab state={state} onChanged={reload} />}
               {tab === "oc" && <OcTab state={state} onChanged={reload} />}
+              {tab === "timeline" && (access.admin || access.member) && <TimelineTab state={state} />}
             </div>
             {!access.admin && !access.member && (
               <p style={{ fontSize: 12, color: "var(--color-secondary)", marginTop: 16 }}>

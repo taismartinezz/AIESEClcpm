@@ -7,9 +7,11 @@
     "chat_messages",
     "chat_read_state",
     "checkins",
+    "conference_days",
     "conference_members",
     "conference_oc_applications",
     "conference_oc_roles",
+    "conference_timeline_items",
     "conferences",
     "demo_people",
     "departments",
@@ -115,6 +117,18 @@
     },
     {
       "name": "_conference_member_guard",
+      "args": "",
+      "result": "trigger",
+      "kind": "trigger"
+    },
+    {
+      "name": "_conference_planning_guard",
+      "args": "",
+      "result": "trigger",
+      "kind": "trigger"
+    },
+    {
+      "name": "_conference_timeline_owner_guard",
       "args": "",
       "result": "trigger",
       "kind": "trigger"
@@ -306,9 +320,21 @@
       "kind": "trigger"
     },
     {
+      "name": "_seed_conference_days",
+      "args": "p_conference_id uuid",
+      "result": "integer",
+      "kind": "internal"
+    },
+    {
       "name": "_seed_conference_oc_roles",
       "args": "p_conference_id uuid",
       "result": "void",
+      "kind": "internal"
+    },
+    {
+      "name": "_seed_conference_timeline",
+      "args": "p_conference_id uuid",
+      "result": "integer",
       "kind": "internal"
     },
     {
@@ -452,6 +478,12 @@
     {
       "name": "can_manage_tabling_slot",
       "args": "p_slot_id uuid",
+      "result": "boolean",
+      "kind": "read"
+    },
+    {
+      "name": "can_plan_conference",
+      "args": "p_conference_id uuid",
       "result": "boolean",
       "kind": "read"
     },
@@ -1010,6 +1042,12 @@
     {
       "name": "run_routines",
       "args": "p_project_id uuid, p_today date",
+      "result": "integer",
+      "kind": "mutation"
+    },
+    {
+      "name": "seed_conference_plan",
+      "args": "p_conference_id uuid",
       "result": "integer",
       "kind": "mutation"
     },

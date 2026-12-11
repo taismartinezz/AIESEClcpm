@@ -174,3 +174,79 @@ describe("OC applications", () => {
     expect(await q("nora", "select * from conference_members where conference_id = $1", [conf])).toEqual([]);
   });
 });
+
+describe("planning: identity, days and timeline", () => {
+  let conf: string;
+  let agenda: string;
+
+  beforeAll(async () => {
+    conf = await newConference();
+    agenda = await roleId(conf, "agenda");
+    // Ben joins the OC; Ana stays an LC member who can see the conference.
+    const app = (await commit<{ id: string }>("ben", "select apply_to_oc($1, $2) as id", [conf, agenda]))[0].id;
+    await commit("max", "select decide_oc_application($1, 'accepted')", [app]);
+  });
+
+  it("creating a conference with dates seeds day 0 to the last day and the timeline template", async () => {
+    const days = (await db.query<{ day_index: number; date: string }>("select day_index, date::text from conference_days where conference_id = $1 order by day_index", [conf])).rows;
+    expect(days).toEqual([
+      { day_index: 0, date: "2027-01-10" }, { day_index: 1, date: "2027-01-11" },
+      { day_index: 2, date: "2027-01-12" }, { day_index: 3, date: "2027-01-13" },
+    ]);
+    const items = (await db.query<{ title: string; starts_on: string; ends_on: string }>(
+      "select title, starts_on::text, ends_on::text from conference_timeline_items where conference_id = $1 order by sort_order", [conf])).rows;
+    expect(items).toHaveLength(30);
+    expect(items[0]).toEqual({ title: "Realization pre-meeting", starts_on: "2026-10-18", ends_on: "2026-10-18" });
+    expect(items.at(-1)).toEqual({ title: "Takeover", starts_on: "2027-01-10", ends_on: "2027-01-13" });
+  });
+
+  it("a conference without dates is seeded later by an admin, once", async () => {
+    const id = (await commit<{ id: string }>("max", "select create_conference($1, 'fall_co', 'FallCo 2026', 2026) as id", [us]))[0].id;
+    expect((await db.query("select count(*)::int as n from conference_timeline_items where conference_id = $1", [id])).rows[0]).toEqual({ n: 0 });
+    expect(await refused(async () => commit("max", "select seed_conference_plan($1)", [id]))).toBe(true);   // no start date yet
+    await commit("max", "update conferences set starts_on = '2026-11-06', ends_on = '2026-11-08' where id = $1", [id]);
+    expect(await refused(async () => q("nora", "select seed_conference_plan($1)", [id]))).toBe(true);
+    expect((await commit<{ n: number }>("max", "select seed_conference_plan($1) as n", [id]))[0].n).toBe(33);   // 3 days + 30 items
+    expect((await commit<{ n: number }>("max", "select seed_conference_plan($1) as n", [id]))[0].n).toBe(0);
+  });
+
+  it("everyone who sees the conference sees its identity and days; only the team sees the timeline", async () => {
+    await commit("max", "update conferences set main_message = 'Own It', objective_cultural = 'One team' where id = $1", [conf]);
+    expect(await q("ana", "select main_message from conferences where id = $1", [conf])).toEqual([{ main_message: "Own It" }]);
+    expect(await q("ana", "select count(*)::int as n from conference_days where conference_id = $1", [conf])).toEqual([{ n: 4 }]);
+    expect(await q("ana", "select count(*)::int as n from conference_timeline_items where conference_id = $1", [conf])).toEqual([{ n: 0 }]);
+    expect(await q("nora", "select count(*)::int as n from conference_timeline_items where conference_id = $1", [conf])).toEqual([{ n: 0 }]);
+    expect(await q("ben", "select count(*)::int as n from conference_timeline_items where conference_id = $1", [conf])).toEqual([{ n: 30 }]);
+    expect(await q("mia", "select count(*)::int as n from conference_timeline_items where conference_id = $1", [conf])).toEqual([{ n: 30 }]);
+    for (const who of ["pia", "lia", "owen"]) {
+      expect(await q(who, "select count(*)::int as n from conference_days where conference_id = $1", [conf]), who).toEqual([{ n: 0 }]);
+      expect(await q(who, "select count(*)::int as n from conference_timeline_items where conference_id = $1", [conf]), who).toEqual([{ n: 0 }]);
+    }
+  });
+
+  it("the OC edits days and the timeline; only admins edit the identity", async () => {
+    await commit("ben", "update conference_days set theme = 'Own your why' where conference_id = $1 and day_index = 1", [conf]);
+    expect((await db.query("select theme from conference_days where conference_id = $1 and day_index = 1", [conf])).rows[0]).toEqual({ theme: "Own your why" });
+    await commit("ben", "insert into conference_timeline_items (conference_id, title, track, owner_id) values ($1, 'Print badges', 'oc', $2)", [conf, u.ben]);
+    await commit("ben", "update conference_timeline_items set done = true where conference_id = $1 and title = 'Budget'", [conf]);
+    expect((await db.query("select done from conference_timeline_items where conference_id = $1 and title = 'Budget'", [conf])).rows[0]).toEqual({ done: true });
+    // An OC member (not the OCP) can't change the identity: the update touches no rows.
+    await commit("ben", "update conferences set main_message = 'Mine' where id = $1", [conf]);
+    expect((await db.query("select main_message from conferences where id = $1", [conf])).rows[0]).toEqual({ main_message: "Own It" });
+    // LC members and other MCs change nothing.
+    for (const who of ["ana", "nora", "pia"]) {
+      await commit(who, "update conference_days set theme = 'X' where conference_id = $1", [conf]);
+      await commit(who, "delete from conference_timeline_items where conference_id = $1", [conf]);
+      expect(await refused(async () => q(who, "insert into conference_timeline_items (conference_id, title) values ($1, 'X')", [conf])), who).toBe(true);
+    }
+    expect((await db.query("select count(*)::int as n from conference_timeline_items where conference_id = $1", [conf])).rows[0]).toEqual({ n: 31 });
+    expect((await db.query("select count(*)::int as n from conference_days where conference_id = $1 and theme = 'X'", [conf])).rows[0]).toEqual({ n: 0 });
+  });
+
+  it("a timeline owner is on the OC or the MC, and rows never move to another conference", async () => {
+    expect(await refused(async () => q("ben", "insert into conference_timeline_items (conference_id, title, owner_id) values ($1, 'X', $2)", [conf, u.ana]))).toBe(true);
+    await commit("ben", "insert into conference_timeline_items (conference_id, title, owner_id) values ($1, 'Ask Mia', $2)", [conf, u.mia]);
+    const other = await newConference();
+    expect(await refused(async () => q("max", "update conference_timeline_items set conference_id = $2 where conference_id = $1 and title = 'Ask Mia'", [conf, other]))).toBe(true);
+  });
+});

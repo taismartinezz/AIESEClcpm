@@ -1,6 +1,7 @@
 // Preview sample data for Conferences: a fictional demo MC running a fictional
 // "WNCo 2027". Every person here is made up; emails use example.com.
 
+import { TIMELINE_TEMPLATE, timelineDates } from "@/lib/conferences";
 import type { Row, Tables } from "./data";
 
 export const PREVIEW_MC_ID = "40000000-0000-4000-8000-000000000001";
@@ -29,10 +30,10 @@ export function ocRolesFor(conferenceId: string, idFor: (i: number) => string): 
   return OC_ROLE_TEMPLATE.map((r, i) => ({ id: idFor(i), conference_id: conferenceId, ...r, sort_order: i + 1, created_at: new Date().toISOString() }));
 }
 
-/** The demo MC and WNCo 2027, starting about ten weeks from `now`. */
+/** The demo MC and WNCo 2027, starting about two months from `now`. */
 export function buildPreviewConferences(now: Date, lc: string, me: string): Tables {
   const iso = now.toISOString();
-  const start = plus(now.toISOString().slice(0, 10), 70);
+  const start = plus(now.toISOString().slice(0, 10), 60);
   const conf = PREVIEW_CONFERENCE_ID;
   const mcs = [{ id: PREVIEW_MC_ID, name: "Demo MC (sample data)", member_code: "DEMOMC01", lc_code: "DEMOLC01", term_start: null, country_code: null, created_by: me, created_at: iso }];
   const mc_members = [{ mc_id: PREVIEW_MC_ID, user_id: me, role: "member", joined_at: iso }];
@@ -74,5 +75,18 @@ export function buildPreviewConferences(now: Date, lc: string, me: string): Tabl
     app(4, 3, "icomm", "applied", "I'd like to tell the conference's story on Instagram."),
     app(5, 4, "delegate_experience", "interview", "I want every delegate to feel welcome from day 0."),
   ];
-  return { mcs, mc_members, conferences, conference_oc_roles, conference_members, conference_oc_applications } as Tables;
+  const conference_days = [
+    { theme: "Arrival", focus: "Check-in, rooming and a welcome dinner.", key_message: null, content: null, currents_track: null },
+    { theme: "Own your why", focus: "Why AIESEC, why this role, why now.", key_message: "Your term starts with your why.", content: "Opening, MCP Election, Go with US.", currents_track: "Reflection on their own term." },
+    { theme: "Own your role", focus: "What an EB does and how an LC works.", key_message: "Know your role, then grow it.", content: "OD Model, functional tracks, Strategic Thinking.", currents_track: "Handover prep with their elects." },
+    { theme: "Own your term", focus: "Plans, goals and passing the torch.", key_message: "Leave with a plan you believe in.", content: "Planning, Passing the Torch, Closing.", currents_track: "Passing the Torch." },
+  ].map((d, i) => ({ id: cid(45, i + 1), conference_id: conf, day_index: i, date: plus(start, i), ...d, created_at: iso }));
+  const today = now.toISOString().slice(0, 10);
+  const conference_timeline_items = TIMELINE_TEMPLATE.map((t, i) => {
+    const dates = timelineDates(start, t);
+    // Past items are done, except the budget: left overdue so the chart shows it.
+    const done = dates.ends_on < today && t.title !== "Budget";
+    return { id: cid(46, i + 1), conference_id: conf, track: t.track, title: t.title, ...dates, owner_id: t.track === "agenda" ? people[1].id : t.track === "oc" ? people[0].id : null, done, sort_order: i + 1, created_at: iso };
+  });
+  return { mcs, mc_members, conferences, conference_oc_roles, conference_members, conference_oc_applications, conference_days, conference_timeline_items } as Tables;
 }

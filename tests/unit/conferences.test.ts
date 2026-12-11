@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   addDays, checkBlocks, defaultConferenceName, feeWithServiceCharge, isOverdue, layoutParallel, nextStatus, overlaps,
@@ -20,6 +21,12 @@ describe("timeline offsets", () => {
     expect(addDays("2027-03-01", -1)).toBe("2027-02-28");
     expect(timelineDates("2027-03-10", { from: -84, to: -70 })).toEqual({ starts_on: "2026-12-16", ends_on: "2026-12-30" });
     expect(timelineDates("2027-03-10", { from: 0, to: 3 })).toEqual({ starts_on: "2027-03-10", ends_on: "2027-03-13" });
+  });
+  it("matches the template the database seeds", () => {
+    const sql = readFileSync("supabase/migrations/20261211003_conference_planning.sql", "utf8");
+    const rows = [...sql.matchAll(/\('(\w+)', '((?:[^']|'')+)', (-?\d+), (-?\d+), \d+\)/g)]
+      .map(([, track, title, from, to]) => ({ track, title: title.replace(/''/g, "'"), from: Number(from), to: Number(to) }));
+    expect(rows).toEqual(TIMELINE_TEMPLATE.map(({ track, title, from, to }) => ({ track, title, from, to })));
   });
   it("never ends before it starts", () => {
     for (const item of TIMELINE_TEMPLATE) {

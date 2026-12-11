@@ -6,6 +6,7 @@ import { Button, ErrorText, Field, Panel, inputStyle } from "@/components/lc/ui"
 import { STATUSES, nextStatus, statusLabel, type ConferenceStatus } from "@/lib/conferences";
 import { formatDay } from "@/lib/dates";
 import type { ConferenceState } from "./useConference";
+import { DaysPanel, IdentityPanel } from "./IdentityPanels";
 
 /** The conference at a glance; admins move its status along and edit its details. */
 export default function OverviewTab({ state, onChanged }: { state: ConferenceState; onChanged: () => void }) {
@@ -60,6 +61,9 @@ export default function OverviewTab({ state, onChanged }: { state: ConferenceSta
           <ErrorText>{error}</ErrorText>
         </div>
       </Panel>
+
+      <IdentityPanel state={state} onChanged={onChanged} />
+      <DaysPanel state={state} onChanged={onChanged} />
 
       <Panel title="Details" action={admin && !editing ? <Button variant="secondary" onClick={() => setEditing(true)}>Edit</Button> : undefined}>
         <div style={{ padding: "4px 14px 10px" }}>

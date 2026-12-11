@@ -53,6 +53,14 @@ export function addDays(isoDay: string, days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
+/** Today as YYYY-MM-DD in the viewer's time zone. */
+export function localToday(now = new Date()): string {
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+}
+
+/** "Arrival" for day 0, then "Day 1", "Day 2"… */
+export const dayLabel = (index: number) => (index === 0 ? "Arrival" : `Day ${index}`);
+
 /** Whole days from `a` to `b` (YYYY-MM-DD). */
 export function daysBetween(a: string, b: string): number {
   return Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000);
@@ -71,7 +79,7 @@ export interface TimelineTemplateItem {
 }
 
 // From the conference sheet. Mirrors _seed_conference_timeline() in
-// supabase/migrations/20261211003_conference_timeline.sql.
+// supabase/migrations/20261211003_conference_planning.sql (a unit test checks it).
 export const TIMELINE_TEMPLATE: TimelineTemplateItem[] = [
   { track: "agenda", title: "Realization pre-meeting",        from: -84, to: -84 },
   { track: "agenda", title: "Budget",                         from: -84, to: -70 },

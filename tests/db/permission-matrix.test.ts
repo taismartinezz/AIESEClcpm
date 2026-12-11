@@ -150,6 +150,8 @@ function expected(table: string, row: Row, a: Actor): boolean {
     case 'conference_oc_roles': return confVisible(conferenceOf(row), a);
     case 'conference_members': return confAdmin(conferenceOf(row), a) || confMember(row.conference_id, a);
     case 'conference_oc_applications': return confAdmin(conferenceOf(row), a);
+    case 'conference_days': return confVisible(conferenceOf(row), a);
+    case 'conference_timeline_items': return confAdmin(conferenceOf(row), a) || confMember(row.conference_id, a);
     default: return false;
   }
 }
@@ -254,6 +256,7 @@ const readCases = {
   auth_uid_shares_sub_project: 'select auth_uid_shares_sub_project($4) as value',
   can_approve_template: 'select can_approve_template($1, $3) as value',
   can_manage_member: 'select can_manage_member($1, $4) as value',
+  can_plan_conference: 'select can_plan_conference($7) as value',
   can_see_conference: 'select can_see_conference($7) as value',
   conference_applications: 'select * from conference_applications($7)',
   conference_people: 'select * from conference_people($7)',
@@ -332,7 +335,7 @@ function assertRead(name: string, rows: Row[], a: Actor, s: Site) {
     case 'can_manage_sub_project': case 'can_manage_tabling_slot': case 'has_pending_project_invite': case 'is_app_moderator': return scalar(false);
     // Conference reads against a conference that doesn't exist: nothing, for anyone.
     // Real conferences are covered by "conference reads" below.
-    case 'can_see_conference': case 'is_conference_admin': case 'is_conference_mc': case 'is_conference_member': return scalar(false);
+    case 'can_plan_conference': case 'can_see_conference': case 'is_conference_admin': case 'is_conference_mc': case 'is_conference_member': return scalar(false);
     case 'conference_role_key': return scalar(null);
     case 'conference_applications': case 'conference_people': return empty();
     case 'my_oc_applications': return expect(rows).toEqual(seeded.get('conference_oc_applications')!.filter(r => r.user_id === a.id).map(r => ({ id: r.id })));
@@ -464,6 +467,7 @@ const mutationCases = {
   apply_to_oc: 'select apply_to_oc($7, $7) as value',
   create_conference: "select create_conference($2, 'wn_co', 'Attack', 2027) as value",
   decide_oc_application: "select decide_oc_application($7, 'accepted') as value",
+  seed_conference_plan: 'select seed_conference_plan($7) as value',
   withdraw_oc_application: 'select withdraw_oc_application($7) as value',
   accept_mcp_handover: 'select accept_mcp_handover($2) as value',
   adjust_goal_value: 'select adjust_goal_value($7, 1) as value',
