@@ -9,6 +9,7 @@
 // embedded resources (incl. !inner), counts, single rows, insert / upsert /
 // update / delete, plus the RPCs the pages call.
 
+import { ocRolesFor } from "./conferences";
 import { buildPreviewTables, previewPulseRows, PREVIEW_EMAIL, PREVIEW_LC_ID, PREVIEW_USER_ID, type Row, type Tables } from "./data";
 
 export const PREVIEW_URL = "https://preview.aiesec-lcpm.invalid";
@@ -289,6 +290,59 @@ function rpc(name: string, args: Row): Response {
     case "touch_last_seen": return json(null);
     case "lc_mc_name": return json(null);
     case "mc_dashboard": return json([]);
+    case "mc_term_start": return json(null);
+    case "mc_team": return json([]);
+    case "mc_finance_lcs": return json([]);
+    case "mc_linked_lcs": return json(t.projects.map((p) => ({ id: p.id, name: p.name })));
+    // Conferences: the preview user is on the demo MC, so an admin of its conferences.
+    case "is_conference_admin": return json(true);
+    case "is_conference_member": return json(t.conference_members.some((m) => m.conference_id === args.p_conference_id && m.user_id === me));
+    case "conference_role_key": return json(null);
+    case "conference_people": return json(t.conference_members.filter((m) => m.conference_id === args.p_conference_id).map((m) => ({
+      user_id: m.user_id, name: m.name ?? t.user_profiles.find((p) => p.id === m.user_id)?.name ?? null, avatar_initials: null, avatar_color: null,
+      role: m.role, oc_role_id: m.oc_role_id, oc_role: t.conference_oc_roles.find((r) => r.id === m.oc_role_id)?.title ?? null, lc_name: m.lc_name ?? null,
+    })));
+    case "conference_applications": return json(t.conference_oc_applications.filter((a) => a.conference_id === args.p_conference_id).map((a) => ({
+      ...a, oc_role: t.conference_oc_roles.find((r) => r.id === a.oc_role_id)?.title ?? "", second_role: t.conference_oc_roles.find((r) => r.id === a.second_role_id)?.title ?? null,
+    })));
+    case "my_oc_applications": return json(t.conference_oc_applications.filter((a) => a.user_id === me).map((a) => ({
+      ...a, conference_name: t.conferences.find((c) => c.id === a.conference_id)?.name, oc_role: t.conference_oc_roles.find((r) => r.id === a.oc_role_id)?.title ?? "",
+      second_role: t.conference_oc_roles.find((r) => r.id === a.second_role_id)?.title ?? null,
+    })));
+    case "lc_oc_applicants": return json(t.conference_oc_applications.filter((a) => a.project_id === args.p_project_id).map((a) => ({
+      application_id: a.id, conference_id: a.conference_id, conference_name: t.conferences.find((c) => c.id === a.conference_id)?.name,
+      member_name: a.applicant_name, oc_role: t.conference_oc_roles.find((r) => r.id === a.oc_role_id)?.title ?? "", status: a.status, created_at: a.created_at,
+    })));
+    case "create_conference": {
+      const id = crypto.randomUUID();
+      const now = new Date().toISOString();
+      t.conferences.push({ id, mc_id: args.p_mc_id, kind: args.p_kind, name: args.p_name, edition_year: args.p_edition_year, starts_on: args.p_starts_on ?? null,
+        ends_on: args.p_ends_on ?? null, venue: args.p_venue ?? null, project_id: args.p_project_id ?? null, status: "draft", created_by: me, created_at: now, updated_at: now });
+      t.conference_oc_roles.push(...ocRolesFor(id, () => crypto.randomUUID()));
+      return json(id);
+    }
+    case "apply_to_oc": {
+      const id = crypto.randomUUID();
+      t.conference_oc_applications.push({ id, conference_id: args.p_conference_id, oc_role_id: args.p_oc_role_id, second_role_id: args.p_second_role_id ?? null,
+        user_id: me, project_id: PREVIEW_LC_ID, motivation: args.p_motivation ?? null, experience: args.p_experience ?? null, availability: args.p_availability ?? null,
+        answers: {}, status: "applied", reviewer_notes: null, created_at: new Date().toISOString(), applicant_name: t.user_profiles.find((p) => p.id === me)?.name });
+      return json(id);
+    }
+    case "withdraw_oc_application": {
+      const a = t.conference_oc_applications.find((x) => x.id === args.p_application_id && x.user_id === me);
+      if (a) a.status = "withdrawn";
+      return json(null);
+    }
+    case "decide_oc_application": {
+      const a = t.conference_oc_applications.find((x) => x.id === args.p_application_id);
+      if (!a) return pgError("Not found");
+      a.status = args.p_status; a.reviewer_notes = args.p_notes ?? a.reviewer_notes; a.decided_at = new Date().toISOString();
+      if (args.p_status === "accepted" && !t.conference_members.some((m) => m.conference_id === a.conference_id && m.user_id === a.user_id)) {
+        const key = t.conference_oc_roles.find((r) => r.id === a.oc_role_id)?.key;
+        t.conference_members.push({ conference_id: a.conference_id, user_id: a.user_id, role: key === "ocp" ? "ocp" : "oc", oc_role_id: a.oc_role_id, name: a.applicant_name, lc_name: a.lc_name });
+      }
+      return json(null);
+    }
     case "lc_finance_keeper": return json([{ has_keeper: false, reviewed_on: null }]);   // the demo LC isn't on an MC
     case "set_university_account": {
       const lc = t.projects.find((p) => p.id === args.p_project_id);

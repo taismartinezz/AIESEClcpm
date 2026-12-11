@@ -10,6 +10,7 @@ import { downloadCsv, toCsv } from "@/lib/csv";
 import { useMcs, type Mc } from "@/hooks/useMcs";
 import { Button, ErrorText, Field, Panel, Stat, Tabs, inputStyle } from "@/components/lc/ui";
 import McTemplateReview from "@/components/outreach/McTemplateReview";
+import McConferences from "@/components/conferences/McConferences";
 import { askConfirm } from "@/components/ui/confirm";
 import CountryCombobox from "@/components/ui/CountryCombobox";
 import { countryByCode, mcNameFor } from "@/lib/aiesecCountries";
@@ -359,6 +360,7 @@ function McDashboard({ mc, onChanged }: { mc: Mc; onChanged: () => void }) {
       <HandoverBanner mc={mc} team={team} onChanged={teamChanged} />
       {/* Until LCs link, the codes are the next step; after that, what needs attention comes first. */}
       {loaded && lcs.length === 0 && <McCodes mc={mc} prominent onChanged={onChanged} />}
+      <McConferences mc={mc} />
       {attention.length > 0 && (
         <Panel tour="mc-attention" title={`Needs attention (${attention.length})`}>
           <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>

@@ -7,6 +7,10 @@
     "chat_messages",
     "chat_read_state",
     "checkins",
+    "conference_members",
+    "conference_oc_applications",
+    "conference_oc_roles",
+    "conferences",
     "demo_people",
     "departments",
     "drive_folders",
@@ -99,6 +103,18 @@
     },
     {
       "name": "_checkins_guard",
+      "args": "",
+      "result": "trigger",
+      "kind": "trigger"
+    },
+    {
+      "name": "_conference_guard",
+      "args": "",
+      "result": "trigger",
+      "kind": "trigger"
+    },
+    {
+      "name": "_conference_member_guard",
       "args": "",
       "result": "trigger",
       "kind": "trigger"
@@ -290,6 +306,12 @@
       "kind": "trigger"
     },
     {
+      "name": "_seed_conference_oc_roles",
+      "args": "p_conference_id uuid",
+      "result": "void",
+      "kind": "internal"
+    },
+    {
       "name": "_seed_demo_people",
       "args": "p_lc uuid, p_owner uuid",
       "result": "void",
@@ -380,6 +402,12 @@
       "kind": "mutation"
     },
     {
+      "name": "apply_to_oc",
+      "args": "p_conference_id uuid, p_oc_role_id uuid, p_second_role_id uuid, p_project_id uuid, p_motivation text, p_experience text, p_availability text, p_answers jsonb",
+      "result": "uuid",
+      "kind": "mutation"
+    },
+    {
       "name": "auth_is_project_member",
       "args": "p_project_id uuid",
       "result": "boolean",
@@ -440,6 +468,12 @@
       "kind": "read"
     },
     {
+      "name": "can_see_conference",
+      "args": "p_conference_id uuid",
+      "result": "boolean",
+      "kind": "read"
+    },
+    {
       "name": "can_see_layer",
       "args": "p_project_id uuid, p_scope text, p_sub_project_id uuid, p_owner uuid",
       "result": "boolean",
@@ -494,6 +528,30 @@
       "kind": "read"
     },
     {
+      "name": "conference_applications",
+      "args": "p_conference_id uuid",
+      "result": "TABLE(id uuid, user_id uuid, applicant_name text, lc_name text, oc_role_id uuid, oc_role text, second_role_id uuid, second_role text, motivation text, experience text, availability text, answers jsonb, status text, reviewer_notes text, decided_at timestamp with time zone, created_at timestamp with time zone)",
+      "kind": "read"
+    },
+    {
+      "name": "conference_people",
+      "args": "p_conference_id uuid",
+      "result": "TABLE(user_id uuid, name text, avatar_initials text, avatar_color text, role text, oc_role_id uuid, oc_role text, lc_name text)",
+      "kind": "read"
+    },
+    {
+      "name": "conference_role_key",
+      "args": "p_conference_id uuid",
+      "result": "text",
+      "kind": "read"
+    },
+    {
+      "name": "create_conference",
+      "args": "p_mc_id uuid, p_kind text, p_name text, p_edition_year integer, p_starts_on date, p_ends_on date, p_venue text, p_project_id uuid",
+      "result": "uuid",
+      "kind": "mutation"
+    },
+    {
       "name": "create_demo_lc",
       "args": "",
       "result": "uuid",
@@ -516,6 +574,12 @@
       "args": "p_country text",
       "result": "text",
       "kind": "utility"
+    },
+    {
+      "name": "decide_oc_application",
+      "args": "p_application_id uuid, p_status text, p_notes text",
+      "result": "void",
+      "kind": "mutation"
     },
     {
       "name": "delete_demo_lc",
@@ -668,6 +732,24 @@
       "kind": "read"
     },
     {
+      "name": "is_conference_admin",
+      "args": "p_conference_id uuid",
+      "result": "boolean",
+      "kind": "read"
+    },
+    {
+      "name": "is_conference_mc",
+      "args": "p_conference_id uuid",
+      "result": "boolean",
+      "kind": "read"
+    },
+    {
+      "name": "is_conference_member",
+      "args": "p_conference_id uuid",
+      "result": "boolean",
+      "kind": "read"
+    },
+    {
       "name": "is_finance_lead",
       "args": "p_project_id uuid",
       "result": "boolean",
@@ -764,6 +846,12 @@
       "kind": "read"
     },
     {
+      "name": "lc_oc_applicants",
+      "args": "p_project_id uuid",
+      "result": "TABLE(application_id uuid, conference_id uuid, conference_name text, member_name text, oc_role text, status text, created_at timestamp with time zone)",
+      "kind": "read"
+    },
+    {
       "name": "lc_role",
       "args": "p_project_id uuid",
       "result": "text",
@@ -807,14 +895,14 @@
     },
     {
       "name": "mc_finance_lcs",
-      "args": "p_mc_id uuid",
-      "result": "TABLE(project_id uuid, name text, currency text, term_start_date date, finance_reviewed_on date, has_university_account boolean)",
+      "args": "",
+      "result": "TABLE(project_id uuid, name text, currency text, term_start_date date, finance_reviewed_on date)",
       "kind": "internal"
     },
     {
       "name": "mc_finance_lcs",
-      "args": "",
-      "result": "TABLE(project_id uuid, name text, currency text, term_start_date date, finance_reviewed_on date)",
+      "args": "p_mc_id uuid",
+      "result": "TABLE(project_id uuid, name text, currency text, term_start_date date, finance_reviewed_on date, has_university_account boolean)",
       "kind": "internal"
     },
     {
@@ -875,6 +963,12 @@
       "name": "my_department_id",
       "args": "p_project_id uuid",
       "result": "uuid",
+      "kind": "read"
+    },
+    {
+      "name": "my_oc_applications",
+      "args": "",
+      "result": "TABLE(id uuid, conference_id uuid, conference_name text, kind text, oc_role_id uuid, oc_role text, second_role_id uuid, second_role text, project_id uuid, motivation text, experience text, availability text, answers jsonb, status text, created_at timestamp with time zone, decided_at timestamp with time zone)",
       "kind": "read"
     },
     {
@@ -1012,6 +1106,12 @@
     {
       "name": "unlink_lc_from_mc",
       "args": "p_project_id uuid",
+      "result": "void",
+      "kind": "mutation"
+    },
+    {
+      "name": "withdraw_oc_application",
+      "args": "p_application_id uuid",
       "result": "void",
       "kind": "mutation"
     }

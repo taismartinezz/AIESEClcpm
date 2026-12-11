@@ -3,6 +3,8 @@
 // Mirrors create_demo_lc() in supabase/migrations/20261019004_demo_lc.sql.
 // All people and organisations are made up.
 
+import { buildPreviewConferences } from "./conferences";
+
 export type Row = Record<string, unknown>;
 export type Tables = Record<string, Row[]>;
 
@@ -188,7 +190,9 @@ export function buildPreviewTables(now = new Date(), myName = "Alex Rivera"): Ta
     outreach_templates, outreach_sequences: [], outreach_steps: [], outreach_enrollments: [], outreach_messages: [],
     lab_wins, opportunities: [], handover_notes, checkins: [], journal_entries: [], notifications: [], activity_feed: [],
     sub_projects: [], sub_project_members: [], invite_codes: [], chat_messages: [], chat_read_state: [], message_reactions: [],
-    support_resources: [], announcements: [], event_invitees: [], mcs: [], mc_members: [], email_log: [],
+    support_resources: [], announcements: [], event_invitees: [], email_log: [],
+    // A fictional demo MC and its WNCo 2027 (mcs, mc_members, conferences…).
+    ...buildPreviewConferences(now, lc, me),
   };
 }
 

@@ -1,0 +1,94 @@
+import { test, expect, type Page } from '@playwright/test'
+import { setupAuthMocks } from './helpers/mocks'
+
+// Smoke test for the OC flow: MC creates → member applies → MC accepts → member sees the OC.
+// The mocks are static, so each step loads the state the previous step leaves in the database
+// (tests/db/conferences.test.ts checks the database side of each step).
+
+async function recordWrites(page: Page) {
+  await page.addInitScript(() => {
+    const w = window as unknown as { __writes: { method: string; url: string; body: string }[] }
+    w.__writes = []
+    const inner = window.fetch
+    window.fetch = function (input, init) {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (method !== 'GET') w.__writes.push({ method, url, body: String(init?.body ?? '') })
+      return inner.call(this, input, init)
+    }
+  })
+}
+const rpcBody = (page: Page, name: string) =>
+  page.evaluate((n) => (window as unknown as { __writes: { url: string; body: string }[] }).__writes.find((w) => w.url.includes(`/rpc/${n}`))?.body ?? '', name)
+
+const MC = { id: 'mc-1', name: 'AIESEC in Testland', member_code: '3FA9C21B', lc_code: '7C2E19AD', term_start: null, country_code: 'PT' }
+const CONF = {
+  id: 'conf-1', mc_id: 'mc-1', kind: 'wn_co', name: 'WNCo 2027', edition_year: 2027, starts_on: '2027-03-10', ends_on: '2027-03-13',
+  venue: 'Test Venue', project_id: null, status: 'oc_open', registration_open: false,
+}
+const ROLE = { id: 'role-agenda', conference_id: 'conf-1', key: 'agenda', title: 'Agenda / Content', description: 'Builds the agenda.', seats: 2, sort_order: 2 }
+const APPLICATION = {
+  id: 'app-1', conference_id: 'conf-1', oc_role_id: 'role-agenda', second_role_id: null, oc_role: 'Agenda / Content', second_role: null,
+  user_id: 'mock-user-id', project_id: 'project-abc', applicant_name: 'Casey Example', lc_name: 'AIESEC in Test City',
+  motivation: 'I love building sessions.', experience: null, availability: null, answers: {}, status: 'applied', reviewer_notes: null,
+  created_at: '2026-12-01T10:00:00Z', conference_name: 'WNCo 2027',
+}
+
+test.describe('Conferences: OC smoke', () => {
+  test('1. the MC creates a conference', async ({ page }) => {
+    await setupAuthMocks(page, 'member', {
+      tables: { team_members: [], mcs: [MC], mc_members: [{ mc_id: 'mc-1', role: 'mcp' }], conferences: [] },
+      rpc: { mc_dashboard: [], mc_linked_lcs: [], lcs_in_country: [], create_conference: 'conf-1' },
+    })
+    await recordWrites(page)
+    await page.goto('/mc')
+    await page.locator('[data-tour="mc-conferences"]').getByRole('button', { name: 'Create' }).click({ timeout: 15000 })
+    await page.getByLabel('Kind').selectOption('wn_co')
+    await page.getByLabel('Edition (year)').fill('2027')
+    await expect(page.getByLabel('Name')).toHaveValue('WNCo 2027')
+    await page.getByRole('dialog').getByRole('button', { name: 'Create' }).click()
+    await expect.poll(() => rpcBody(page, 'create_conference')).toContain('"p_kind":"wn_co"')
+    expect(await rpcBody(page, 'create_conference')).toContain('"p_name":"WNCo 2027"')
+    await expect(page).toHaveURL(/\/conferences\/conf-1/)
+  })
+
+  test('2. a member of a linked LC applies for the OC', async ({ page }) => {
+    await setupAuthMocks(page, 'member', {
+      tables: { conferences: [CONF], conference_oc_roles: [ROLE], conference_members: [] },
+      rpc: { my_oc_applications: [], apply_to_oc: 'app-1' },
+    })
+    await recordWrites(page)
+    await page.goto('/conferences')
+    await page.getByRole('button', { name: 'Apply for the OC' }).click({ timeout: 15000 })
+    await page.getByLabel('Why you want this role').fill('I love building sessions.')
+    await page.getByRole('button', { name: 'Send application' }).click()
+    await expect.poll(() => rpcBody(page, 'apply_to_oc')).toContain('"p_oc_role_id":"role-agenda"')
+    expect(await rpcBody(page, 'apply_to_oc')).toContain('I love building sessions.')
+  })
+
+  test('3. the MC accepts the application', async ({ page }) => {
+    await setupAuthMocks(page, 'member', {
+      tables: { team_members: [], conferences: [CONF], conference_oc_roles: [ROLE] },
+      rpc: { is_conference_admin: true, is_conference_member: false, conference_role_key: null, conference_people: [], conference_applications: [APPLICATION], decide_oc_application: null },
+    })
+    await recordWrites(page)
+    await page.goto('/conferences/conf-1')
+    await page.getByRole('tab', { name: 'OC' }).click({ timeout: 15000 })
+    await page.getByRole('region', { name: 'Applied' }).getByRole('button', { name: /Casey Example/ }).click()
+    await expect(page.getByText('I love building sessions.')).toBeVisible()
+    await page.getByRole('button', { name: 'Accept' }).click()
+    await expect.poll(() => rpcBody(page, 'decide_oc_application')).toContain('"p_status":"accepted"')
+  })
+
+  test('4. the accepted member sees the conference under Your OC', async ({ page }) => {
+    await setupAuthMocks(page, 'member', {
+      tables: { conferences: [{ ...CONF, status: 'planning' }], conference_oc_roles: [ROLE], conference_members: [{ conference_id: 'conf-1' }] },
+      rpc: { my_oc_applications: [{ ...APPLICATION, status: 'accepted' }] },
+    })
+    await page.goto('/conferences')
+    const link = page.locator('[data-tour="conferences-oc"]').getByRole('link', { name: 'Open WNCo 2027' })
+    await expect(link).toBeVisible({ timeout: 15000 })
+    await expect(link).toHaveAttribute('href', '/conferences/conf-1')
+    await expect(page.getByRole('button', { name: 'Apply for the OC' })).toHaveCount(0)
+  })
+})

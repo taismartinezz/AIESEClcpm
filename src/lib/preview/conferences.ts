@@ -1,0 +1,78 @@
+// Preview sample data for Conferences: a fictional demo MC running a fictional
+// "WNCo 2027". Every person here is made up; emails use example.com.
+
+import type { Row, Tables } from "./data";
+
+export const PREVIEW_MC_ID = "40000000-0000-4000-8000-000000000001";
+export const PREVIEW_CONFERENCE_ID = "41000000-0000-4000-8000-000000000001";
+
+const cid = (prefix: number, n: number) => `${prefix}000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+
+/** YYYY-MM-DD, `days` from `start`. */
+const plus = (start: string, days: number) => {
+  const d = new Date(`${start}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+};
+
+export const OC_ROLE_TEMPLATE = [
+  { key: "ocp", title: "OCP", description: "Leads the OC with the MC.", seats: 1 },
+  { key: "agenda", title: "Agenda / Content", description: "Builds the agenda and supports facilitators.", seats: 2 },
+  { key: "logistics", title: "Logistics & Venue", description: "Venue, rooming, transport and equipment.", seats: 2 },
+  { key: "icomm", title: "iComm", description: "Communication before and during the conference.", seats: 2 },
+  { key: "delegate_experience", title: "Delegate Experience", description: "Registration, delegate care and energy.", seats: 2 },
+  { key: "finance", title: "Finance", description: "Budget, fees and payments.", seats: 1 },
+  { key: "partnerships", title: "Partnerships", description: "Partners and sponsors.", seats: 1 },
+];
+
+export function ocRolesFor(conferenceId: string, idFor: (i: number) => string): Row[] {
+  return OC_ROLE_TEMPLATE.map((r, i) => ({ id: idFor(i), conference_id: conferenceId, ...r, sort_order: i + 1, created_at: new Date().toISOString() }));
+}
+
+/** The demo MC and WNCo 2027, starting about ten weeks from `now`. */
+export function buildPreviewConferences(now: Date, lc: string, me: string): Tables {
+  const iso = now.toISOString();
+  const start = plus(now.toISOString().slice(0, 10), 70);
+  const conf = PREVIEW_CONFERENCE_ID;
+  const mcs = [{ id: PREVIEW_MC_ID, name: "Demo MC (sample data)", member_code: "DEMOMC01", lc_code: "DEMOLC01", term_start: null, country_code: null, created_by: me, created_at: iso }];
+  const mc_members = [{ mc_id: PREVIEW_MC_ID, user_id: me, role: "member", joined_at: iso }];
+  const conferences = [{
+    id: conf, mc_id: PREVIEW_MC_ID, kind: "wn_co", name: "WNCo 2027", edition_year: 2027, starts_on: start, ends_on: plus(start, 3),
+    venue: "Lakeside Conference Hotel (fictional)", project_id: lc, status: "oc_open", created_by: me, created_at: iso, updated_at: iso,
+    main_message: "Own It",
+    audience_insight: "Elects arrive full of ideas and unsure of their role; currents are tired and need to pass the torch well.",
+    objective_operational: "Every LC leaves with a signed term plan and a handover date.",
+    objective_educational: "Elects can explain the OD model and set goals for their term.",
+    objective_cultural: "Elects and currents leave as one national team.",
+    fee_amount: 120, fee_currency: "EUR", service_charge_pct: 5, payment_deadline: plus(start, -14), registration_open: true,
+  }];
+  const conference_oc_roles = ocRolesFor(conf, (i) => cid(42, i + 1));
+  const roleId = (key: string) => conference_oc_roles.find((r) => r.key === key)!.id as string;
+
+  // Fictional OC members and applicants (not LC members of the demo LC).
+  const people = [
+    { id: cid(43, 1), name: "Tamsin Okafor-Reyes" },
+    { id: cid(43, 2), name: "Jonah Vasquez-Lindqvist" },
+    { id: cid(43, 3), name: "Ilse Marchetti" },
+    { id: cid(43, 4), name: "Kofi Brennan" },
+    { id: cid(43, 5), name: "Wren Takahashi" },
+  ];
+  const conference_members = [
+    { conference_id: conf, user_id: people[0].id, role: "ocp", oc_role_id: roleId("ocp"), created_at: iso, name: people[0].name, lc_name: "Demo LC (sample data)" },
+    { conference_id: conf, user_id: people[1].id, role: "oc", oc_role_id: roleId("agenda"), created_at: iso, name: people[1].name, lc_name: "Demo LC (sample data)" },
+  ];
+  const app = (n: number, who: number, role: string, status: string, motivation: string) => ({
+    id: cid(44, n), conference_id: conf, oc_role_id: roleId(role), second_role_id: null, user_id: people[who].id, project_id: lc,
+    motivation, experience: "Organised two LC conferences.", availability: "Evenings and weekends", answers: {},
+    status, reviewer_notes: null, decided_by: null, decided_at: status === "applied" ? null : iso, created_at: iso,
+    applicant_name: people[who].name, lc_name: "Demo LC (sample data)",
+  });
+  const conference_oc_applications = [
+    app(1, 0, "ocp", "accepted", "I want to give elects the start I never had."),
+    app(2, 1, "agenda", "accepted", "Sessions are my favourite part of any conference."),
+    app(3, 2, "logistics", "shortlisted", "I run our LC's events and love a good spreadsheet."),
+    app(4, 3, "icomm", "applied", "I'd like to tell the conference's story on Instagram."),
+    app(5, 4, "delegate_experience", "interview", "I want every delegate to feel welcome from day 0."),
+  ];
+  return { mcs, mc_members, conferences, conference_oc_roles, conference_members, conference_oc_applications } as Tables;
+}

@@ -13,11 +13,11 @@ test.beforeEach(async ({ page }) => {
 
 const routes = ['/', '/tasks', '/chat', '/reminders', '/scheduling', '/pipeline', '/outreach',
   '/goals', '/partners', '/team', '/members', '/attendance', '/tabling', '/finance', '/drive',
-  '/handover', '/checkin', '/help', '/settings', '/profile', '/mc', '/privacy']
+  '/handover', '/checkin', '/help', '/settings', '/profile', '/mc', '/conferences', '/conferences/41000000-0000-4000-8000-000000000001', '/privacy']
 
 for (const mobile of [false, true]) {
   test(`all demo routes render without crashes or overflow (${mobile ? 'mobile' : 'desktop'})`, async ({ page }) => {
-    test.setTimeout(90_000)
+    test.setTimeout(120_000)
     await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 })
     const errors: string[] = []
     page.on('pageerror', error => errors.push(error.message))

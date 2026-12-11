@@ -12,6 +12,7 @@ export const SECTIONS: { id: string; label: string; tabs: { href: string; label:
     { href: "/scheduling", label: "Calendar" },
     { href: "/attendance", label: "Events" },
     { href: "/tabling",    label: "Tabling" },
+    { href: "/conferences", label: "Conferences" },
   ] },
   { id: "pipeline", label: "Pipeline", tabs: [
     { href: "/pipeline", label: "Pipeline" },

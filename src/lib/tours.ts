@@ -254,6 +254,10 @@ export const CHAPTERS: TourChapter[] = [
         id: "my-tabling", title: "Tabling", route: "/tabling", targets: [T("page-tabs")], side: "bottom", roles: ["member"],
         body: "Sign up for a shift at the LC's stand; only shifts you attended count as hours. Pick a free slot in Week.",
       },
+      {
+        id: "conferences", title: "Conferences", route: "/conferences", targets: [T("conferences-list"), T("tab:/conferences")], side: "bottom",
+        body: "Your MC's conferences: apply for the OC and register as a delegate. Your applications and their status show here too.",
+      },
     ],
   },
   {
@@ -332,6 +336,7 @@ export const MC_TOUR: TourStep[] = [
   { id: "mc-messages", title: "Messages to LCs", route: "/mc", targets: [T("mc-messages")], side: "top", optional: true, body: "Announcements and reminders that show on LC dashboards. Send one when there's a deadline." },
   { id: "mc-team", title: "Your national team", route: "/mc", targets: [T("mc-team")], side: "top", optional: true, body: "Who's on the MC; the MCP names the VP Finance and hands the MC over at the end of the term." },
   { id: "mc-finance", title: "Finance", route: "/mc", click: tab("finance"), targets: [T("mc-finance")], side: "top", optional: true, body: "For the MCP and VP Finance: every LC's account and university money at a glance. Open an LC for its statement." },
+  { id: "mc-conferences", title: "Conferences", route: "/mc", targets: [T("mc-conferences")], side: "top", optional: true, body: "FallCo, WNCo, SpringCo and the Summer LCP Conference. Create one, open OC applications, then plan it with the OC." },
   { id: "mc-ask", title: "Ask", route: "/mc", click: tab("exchanges"), targets: [T("helper")], side: "bottom", body: "Looking for something? Ask in your own words; if the app can't do it yet, it goes to the team as a request." },
   { id: "mc-done", title: "You're set", route: "/mc", body: "That's the national view. Replay this tour from the button at the top of the page." },
 ];

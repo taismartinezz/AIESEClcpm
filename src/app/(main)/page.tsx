@@ -15,6 +15,7 @@ import type { OverdueReminder } from "./_components/NeedsAttentionWidget";
 import { TodayWidget } from "./_components/TodayWidget";
 import { LcWinsWidget } from "./_components/LcWinsWidget";
 import NationalCard from "@/components/dashboard/NationalCard";
+import ConferencesCard from "@/components/dashboard/ConferencesCard";
 import ThisWeekCard from "@/components/dashboard/ThisWeekCard";
 import GettingStartedCard from "@/components/dashboard/GettingStartedCard";
 import { DemoBanner } from "@/components/lc/DemoLc";
@@ -557,6 +558,7 @@ export default function DashboardPage() {
         {(role === "president" || role === "vp") && isSupabaseConfigured && (
           <ThisWeekCard projectId={activeProjectId} role={role} departments={departments} ledDepartmentIds={ledDepartmentIds} />
         )}
+        {role && isSupabaseConfigured && <ConferencesCard userId={ctxUserId} />}
         {role && isSupabaseConfigured && (
           <NationalCard projectId={activeProjectId} role={role} departments={departments} ledDepartmentIds={ledDepartmentIds} />
         )}

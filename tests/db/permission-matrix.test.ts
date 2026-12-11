@@ -87,6 +87,19 @@ beforeAll(async () => {
       await db.query("insert into chat_messages (channel, sender_id, content) values ($1, $2, 'Private DM')", [`dm:${[president, people[3].id].sort().join(':')}`, president]);
     }
   }
+  // A conference in each MC, announced: a member of its first LC applied and
+  // is on the OC; the application has reviewer notes nobody but the MC sees.
+  for (const mc of mcs) {
+    const mcp = actors.find(a => a.mc === mc && a.role === 'mcp')!.id!;
+    const conf = await asUserCommit(db, mcp, async () => (await db.query<{ id: string }>(
+      "select create_conference($1, 'wn_co', 'Matrix WNCo', 2027, '2027-01-10', '2027-01-13') as id", [mc])).rows[0].id);
+    await db.query("update conferences set status = 'oc_open' where id = $1", [conf]);
+    const applicant = sites.find(s => s.mc === mc)!.people[3].id!;
+    const role = (await db.query<{ id: string }>("select id from conference_oc_roles where conference_id = $1 and key = 'agenda'", [conf])).rows[0].id;
+    const app = await asUserCommit(db, applicant, async () => (await db.query<{ id: string }>(
+      "select apply_to_oc($1, $2, null, null, 'Private motivation') as id", [conf, role])).rows[0].id);
+    await asUserCommit(db, mcp, () => db.query("select decide_oc_application($1, 'accepted', 'Private reviewer note')", [app]));
+  }
   actors.push({ id: await createUser(db, 'matrix-outsider'), role: 'outsider' }, { id: null, role: 'signed-out' });
   // Server-only token tables contain one distinct fake connection per user;
   // empty token tables would not prove that the API cannot read credentials.
@@ -99,6 +112,13 @@ beforeAll(async () => {
   for (const table of tables) seeded.set(table, (await db.query<Row>(`select * from ${quote(table)}`)).rows);
 }, 120_000);
 afterAll(async () => { await db?.close(); });
+
+// Conferences: the MC runs them; their members see the team; members of the
+// MC's linked LCs see an announced one; applications are the MC's only.
+const conferenceOf = (row: Row) => seeded.get('conferences')!.find(c => c.id === row.conference_id)!;
+const confAdmin = (conf: Row, a: Actor) => !!a.mc && a.role.startsWith('mc') && conf.mc_id === a.mc;
+const confMember = (conferenceId: unknown, a: Actor) => !!a.id && seeded.get('conference_members')!.some(m => m.conference_id === conferenceId && m.user_id === a.id);
+const confVisible = (conf: Row, a: Actor) => confAdmin(conf, a) || confMember(conf.id, a) || conf.status !== 'draft' && !!a.lc && sites.find(s => s.lc.id === a.lc)!.mc === conf.mc_id;
 
 function expected(table: string, row: Row, a: Actor): boolean {
   const ownLc = !!a.lc && row.project_id === a.lc;
@@ -126,6 +146,10 @@ function expected(table: string, row: Row, a: Actor): boolean {
     case 'support_resources': return !!a.id;
     case 'activity_feed': return ownLc;
     case 'member_onboarding': return ownLc && (exec || row.user_id === a.id);
+    case 'conferences': return confVisible(row, a);
+    case 'conference_oc_roles': return confVisible(conferenceOf(row), a);
+    case 'conference_members': return confAdmin(conferenceOf(row), a) || confMember(row.conference_id, a);
+    case 'conference_oc_applications': return confAdmin(conferenceOf(row), a);
     default: return false;
   }
 }
@@ -230,6 +254,10 @@ const readCases = {
   auth_uid_shares_sub_project: 'select auth_uid_shares_sub_project($4) as value',
   can_approve_template: 'select can_approve_template($1, $3) as value',
   can_manage_member: 'select can_manage_member($1, $4) as value',
+  can_see_conference: 'select can_see_conference($7) as value',
+  conference_applications: 'select * from conference_applications($7)',
+  conference_people: 'select * from conference_people($7)',
+  conference_role_key: 'select conference_role_key($7) as value',
   can_manage_sub_project: 'select can_manage_sub_project($7) as value',
   can_manage_tabling_slot: 'select can_manage_tabling_slot($7) as value',
   can_read_finance: 'select can_read_finance($1) as value',
@@ -256,6 +284,9 @@ const readCases = {
   in_lc_of_mc: 'select in_lc_of_mc($2, $1) as value',
   in_led_department: 'select in_led_department($1, $4) as value',
   is_app_moderator: 'select is_app_moderator() as value',
+  is_conference_admin: 'select is_conference_admin($7) as value',
+  is_conference_mc: 'select is_conference_mc($7) as value',
+  is_conference_member: 'select is_conference_member($7) as value',
   is_finance_lead: 'select is_finance_lead($1) as value',
   is_lc_exec: 'select is_lc_exec($1) as value',
   is_lc_president: 'select is_lc_president($1) as value',
@@ -268,6 +299,7 @@ const readCases = {
   lc_in_mc: 'select lc_in_mc($1, $2) as value',
   lc_mc_name: 'select lc_mc_name($1) as value',
   lc_national: 'select * from lc_national($1)',
+  lc_oc_applicants: 'select * from lc_oc_applicants($1)',
   lc_role: 'select lc_role($1) as value',
   lc_term_start: 'select lc_term_start($1) as value',
   lcs_in_country: "select * from lcs_in_country('XX')",
@@ -279,6 +311,7 @@ const readCases = {
   mc_term_start: 'select mc_term_start($2) as value',
   member_activity: 'select * from member_activity($1)',
   my_auth_email: 'select my_auth_email() as value',
+  my_oc_applications: 'select id from my_oc_applications()',
   my_department_id: 'select my_department_id($1) as value',
   outreach_stats: 'select * from outreach_stats($1)',
   partner_visible: 'select partner_visible($1, $3, $4) as value',
@@ -297,6 +330,13 @@ function assertRead(name: string, rows: Row[], a: Actor, s: Site) {
   switch (name) {
     case '_expa_id_free': case 'auth_uid_is_sub_project_member': case 'auth_uid_shares_sub_project':
     case 'can_manage_sub_project': case 'can_manage_tabling_slot': case 'has_pending_project_invite': case 'is_app_moderator': return scalar(false);
+    // Conference reads against a conference that doesn't exist: nothing, for anyone.
+    // Real conferences are covered by "conference reads" below.
+    case 'can_see_conference': case 'is_conference_admin': case 'is_conference_mc': case 'is_conference_member': return scalar(false);
+    case 'conference_role_key': return scalar(null);
+    case 'conference_applications': case 'conference_people': return empty();
+    case 'my_oc_applications': return expect(rows).toEqual(seeded.get('conference_oc_applications')!.filter(r => r.user_id === a.id).map(r => ({ id: r.id })));
+    case 'lc_oc_applicants': return expect(rows.map(r => r.application_id)).toEqual(lcp ? seeded.get('conference_oc_applications')!.filter(r => r.project_id === s.lc.id).map(r => r.id) : []);
     case '_expa_office_of': case 'find_team_member_id_by_email': case 'mc_in_country': return scalar(null);
     case 'auth_is_project_member': case 'can_see_layer': case 'in_lc_of_mc': return scalar(own);
     case 'can_approve_template': case 'can_use_outreach': case 'can_work_on_exchange': case 'can_work_on_partner': case 'partner_visible': return scalar(lcp || vp);
@@ -401,14 +441,14 @@ describe('data function inventory', () => {
         throw new Error(`${a.role} / ${name} / ${s.lc.id}: ${String(e)}`);
       }
     }
-  }, 120_000);
+  }, 300_000);
 
   it('denies direct access to every internal function for every identity', async () => {
     for (const a of actors) for (const f of inventory.functions.filter(f => f.kind === 'internal')) {
       const args = f.args ? f.args.split(', ').map(arg => 'null::' + arg.slice(arg.indexOf(' ') + 1)).join(', ') : '';
       await expect(asUser(db, a.id, tx => tx.query(`select * from ${quote(f.name)}(${args})`)), `${a.role}/${f.name}`).rejects.toThrow(/permission denied/);
     }
-  }, 120_000);
+  }, 300_000);
 
   it('receipt storage returns only the owner or that LC department reviewer', async () => {
     const objects = (await db.query<Row>('select * from storage.objects')).rows;
@@ -421,6 +461,10 @@ describe('data function inventory', () => {
 });
 
 const mutationCases = {
+  apply_to_oc: 'select apply_to_oc($7, $7) as value',
+  create_conference: "select create_conference($2, 'wn_co', 'Attack', 2027) as value",
+  decide_oc_application: "select decide_oc_application($7, 'accepted') as value",
+  withdraw_oc_application: 'select withdraw_oc_application($7) as value',
   accept_mcp_handover: 'select accept_mcp_handover($2) as value',
   adjust_goal_value: 'select adjust_goal_value($7, 1) as value',
   cancel_mcp_handover: 'select cancel_mcp_handover($2) as value',
@@ -457,6 +501,26 @@ const mutationCases = {
   unlink_lc_from_mc: 'select unlink_lc_from_mc($1) as value',
 };
 const selfMutations = new Set(['create_mc', 'create_demo_lc', 'disconnect_expa', 'disconnect_google_calendar', 'join_from_expa', 'touch_last_seen']);
+
+describe('conference reads', () => {
+  it('admins, members and linked LCs get what is theirs; another MC or LC nothing', async () => {
+    for (const a of actors) for (const conf of seeded.get('conferences')!) {
+      const got = await asUser(db, a.id, async tx => {
+        try {
+          return (await tx.query<Row>(`select is_conference_admin($1) as admin, is_conference_member($1) as member, can_see_conference($1) as sees,
+            (select count(*)::int from conference_applications($1)) as apps, (select count(*)::int from conference_people($1)) as people,
+            (select count(*)::int from conference_applications($1) where reviewer_notes is not null) as notes`, [conf.id])).rows[0];
+        } catch (e) { if (a.id === null && /permission denied/.test(String(e))) return null; throw e; }
+      });
+      if (got === null) continue;
+      const admin = confAdmin(conf, a), member = confMember(conf.id, a);
+      expect(got, `${a.role} ${a.id}`).toEqual({
+        admin, member, sees: confVisible(conf, a),
+        apps: admin ? 1 : 0, people: admin || member ? 1 : 0, notes: admin ? 1 : 0,
+      });
+    }
+  }, 120_000);
+});
 
 describe('mutation RPC boundaries', () => {
   it('registers every mutation so a new function cannot escape the gate', () => {

@@ -33,6 +33,7 @@ Everyone can belong to several LCs and has a role **in each one**:
 - **Outreach**: approved email templates and sequences for oGX sign-ups, with consent, unsubscribe and results per sequence.
 - **Events**: invites to the LC, a department, a role or chosen people, RSVP from the email, calendar files and reminders.
 - **National (MC)**: an MC sees every linked LC's exchange numbers side by side (counts only).
+- **Conferences**: an MC runs its conferences (Fall Co, WN Co, Spring Co, Summer LCP) at `/conferences/[id]`. Members of linked LCs apply to the OC from Calendar → Conferences; the MC reviews applications in a pipeline (reviewer notes stay private), and an LCP sees only their own LC's applicants and statuses.
 - **Learning the app**: a short tour per role, a getting-started checklist, a demo LC with sample data and `/help`.
 - **Team**: the directory, grouped into Executive Board and one section per department.
 - **Finance**: income and expense ledger with running balance, month and year-to-date totals, spend by category and department, filters and CSV export. Any member can submit an **expense claim** with a receipt photo or PDF; the person in charge of finance approves or rejects it (a rejection needs a reason), and an approved claim creates the matching ledger entry. Members see only their own claims; other VPs see their departments' claims and spend.
