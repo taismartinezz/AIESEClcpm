@@ -106,7 +106,7 @@ export function placementFromExpa(p: ExpaProfile): ExpaPlacement | null {
 
 /** What join_from_expa() answers. */
 export interface ExpaJoin {
-  status: "joined" | "already" | "create_lc" | "create_mc" | "lc_missing" | "mc_missing" | "none";
+  status: "joined" | "already" | "pending" | "create_lc" | "create_mc" | "lc_missing" | "mc_missing" | "none";
   kind?: "lc" | "mc";
   id?: string;
   name?: string | null;
@@ -117,5 +117,67 @@ export function destinationAfterJoin(j: ExpaJoin | null): string | null {
   if (!j) return null;
   if (j.status === "joined" || j.status === "already") return j.kind === "mc" ? "/mc" : "/";
   if (j.status === "create_mc") return "/mc";
+  if (j.status === "pending") return "/waiting";
   return null;
+}
+
+/** What join_from_expa() answers. "pending": waiting for their LCP to accept them. */
+export type ExpaJoinStatus = ExpaJoin["status"];
+
+/**
+ * With no position on EXPA, the LC they ask to join: their home LC. Its LCP
+ * accepts or declines them (anyone can make an EXPA account and pick one).
+ */
+export function homeLcFromExpa(p: ExpaProfile): ExpaProfile["homeLc"] {
+  if (!p.lcId && !p.lcName) return null;
+  return { expaId: p.lcId, name: p.lcName, country: countryFromMc(p.mcName) };
+}
+
+// ── The LC's structure on EXPA (the puzzle) ─────────────────────────────────
+
+export interface RosterEntry {
+  expaPersonId: string;
+  fullName: string | null;
+  role: "president" | "vp" | "member";
+  department: DepartmentKey | null;
+}
+
+type RawPosition = { person?: { id?: unknown; full_name?: unknown } | null; role?: { name?: unknown } | null; function?: { name?: unknown } | null };
+
+const isPosition = (x: unknown): x is RawPosition =>
+  !!x && typeof x === "object" && "person" in x && "role" in x
+  && !!(x as RawPosition).person && (x as RawPosition).person!.id != null;
+
+/**
+ * An LC's current positions, from whatever shape GIS answered in: every object
+ * with a person and a role is one position. One entry per person, their
+ * highest role.
+ */
+export function rosterFromExpa(data: unknown): RosterEntry[] {
+  const found: RawPosition[] = [];
+  const walk = (x: unknown, depth: number) => {
+    if (depth > 8 || !x || typeof x !== "object") return;
+    if (Array.isArray(x)) { for (const y of x) walk(y, depth + 1); return; }
+    if (isPosition(x)) { found.push(x); return; }
+    for (const v of Object.values(x)) walk(v, depth + 1);
+  };
+  walk(data, 0);
+
+  const rank = { president: 3, vp: 2, member: 1 } as const;
+  const byPerson = new Map<string, RosterEntry>();
+  for (const pos of found) {
+    const roleName = typeof pos.role?.name === "string" ? pos.role.name : "";
+    const fnName = typeof pos.function?.name === "string" ? pos.function.name : "";
+    const r = foldText(roleName);
+    if (/\b(mcp|mcvp|member committee)\b/.test(r)) continue;
+    const entry: RosterEntry = {
+      expaPersonId: String(pos.person!.id),
+      fullName: typeof pos.person!.full_name === "string" ? pos.person!.full_name.trim() || null : null,
+      role: isPresident(r) ? "president" : /\b(lcvp|vp|vice)\b/.test(r) ? "vp" : "member",
+      department: departmentFromFunction(fnName) ?? departmentFromFunction(roleName),
+    };
+    const had = byPerson.get(entry.expaPersonId);
+    if (!had || rank[entry.role] > rank[had.role]) byPerson.set(entry.expaPersonId, entry);
+  }
+  return [...byPerson.values()];
 }

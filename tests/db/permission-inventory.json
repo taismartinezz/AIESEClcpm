@@ -19,6 +19,7 @@
     "exchange_history",
     "exchanges",
     "expa_connections",
+    "expa_lc_roster",
     "expa_oauth_states",
     "expense_claims",
     "feature_requests",
@@ -38,6 +39,7 @@
     "lc_compliance_info",
     "lc_events",
     "lc_identity",
+    "lc_join_requests",
     "lc_swot",
     "lit_annotations",
     "literature_items",
@@ -152,10 +154,28 @@
       "kind": "internal"
     },
     {
+      "name": "_expa_ensure_department",
+      "args": "p_project_id uuid, p_key text",
+      "result": "uuid",
+      "kind": "internal"
+    },
+    {
+      "name": "_expa_ensure_profile",
+      "args": "p_uid uuid, p_profile jsonb, p_country text, p_timezone text",
+      "result": "void",
+      "kind": "internal"
+    },
+    {
       "name": "_expa_entity_ids",
       "args": "",
       "result": "trigger",
       "kind": "trigger"
+    },
+    {
+      "name": "_expa_find_lc",
+      "args": "p_expa text, p_name text, p_country text",
+      "result": "uuid",
+      "kind": "internal"
     },
     {
       "name": "_expa_id_free",
@@ -204,6 +224,12 @@
       "args": "",
       "result": "trigger",
       "kind": "trigger"
+    },
+    {
+      "name": "_lc_add_member",
+      "args": "p_project uuid, p_uid uuid, p_role text, p_dep uuid",
+      "result": "void",
+      "kind": "internal"
     },
     {
       "name": "_lc_battles_guard",
@@ -368,6 +394,12 @@
       "kind": "utility"
     },
     {
+      "name": "accept_join_request",
+      "args": "p_request uuid, p_role text, p_department uuid",
+      "result": "uuid",
+      "kind": "mutation"
+    },
+    {
       "name": "accept_mcp_handover",
       "args": "p_mc_id uuid",
       "result": "void",
@@ -516,6 +548,12 @@
       "args": "p_country text",
       "result": "text",
       "kind": "utility"
+    },
+    {
+      "name": "decline_join_request",
+      "args": "p_request uuid",
+      "result": "void",
+      "kind": "mutation"
     },
     {
       "name": "delete_demo_lc",
@@ -764,6 +802,12 @@
       "kind": "read"
     },
     {
+      "name": "lc_puzzle",
+      "args": "p_project_id uuid",
+      "result": "jsonb",
+      "kind": "read"
+    },
+    {
       "name": "lc_role",
       "args": "p_project_id uuid",
       "result": "text",
@@ -807,14 +851,14 @@
     },
     {
       "name": "mc_finance_lcs",
-      "args": "p_mc_id uuid",
-      "result": "TABLE(project_id uuid, name text, currency text, term_start_date date, finance_reviewed_on date, has_university_account boolean)",
+      "args": "",
+      "result": "TABLE(project_id uuid, name text, currency text, term_start_date date, finance_reviewed_on date)",
       "kind": "internal"
     },
     {
       "name": "mc_finance_lcs",
-      "args": "",
-      "result": "TABLE(project_id uuid, name text, currency text, term_start_date date, finance_reviewed_on date)",
+      "args": "p_mc_id uuid",
+      "result": "TABLE(project_id uuid, name text, currency text, term_start_date date, finance_reviewed_on date, has_university_account boolean)",
       "kind": "internal"
     },
     {

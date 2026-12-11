@@ -1,9 +1,9 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useRef } from "react";
 import { APP_NAME } from "@/lib/brand";
 import { useRouter } from "next/navigation";
-import { Users, BookOpen, Check, X, Search, ChevronDown, Globe2 } from "lucide-react";
+import { Users, BookOpen, Check, Search, Globe2 } from "lucide-react";
 import { supabase, isSupabaseConfigured } from "@/lib/supabase";
 import { ACTIVE_LC_STORAGE_KEY } from "@/context/ProjectContext";
 import { searchInstitutions, type InstitutionResult } from "@/lib/institutions";
@@ -15,6 +15,7 @@ import { countryFromMc, isLcPresident, lcDisplayName, type ExpaProfile } from "@
 import { lcNameKey } from "@/lib/lcNames";
 import BrandLogo from "@/components/ui/BrandLogo";
 import { isAppModerator } from "@/lib/postAuthRedirect";
+import { authedPost } from "@/lib/api-client";
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
@@ -22,8 +23,8 @@ type Role = "president" | "member";
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
-const CREATE_STEPS = 5;   // role, country, LC, time zone, invites
-const JOIN_STEPS = 5;     // role, country, code, profile, time zone
+const CREATE_STEPS = 4;   // role, country, LC, time zone
+const JOIN_STEPS = 3;     // role, country, EXPA
 
 
 // ── Shared styles ─────────────────────────────────────────────────────────────
@@ -422,13 +423,12 @@ export default function OnboardingPage() {
   // Join-LC step 2
   const [inviteCode, setInviteCode] = useState("");
   const [resUserName, setResUserName] = useState("");
-  const [isJoining, setIsJoining] = useState(false);
 
   // Timezone state (auto-detect)
   const [piTimezone, setPiTimezone] = useState<string>(() => {
     try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "America/New_York"; } catch { return "America/New_York"; }
   });
-  const [resTimezone, setResTimezone] = useState<string>(() => {
+  const [resTimezone] = useState<string>(() => {
     try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "America/New_York"; } catch { return "America/New_York"; }
   });
 
@@ -440,21 +440,15 @@ export default function OnboardingPage() {
   const searchTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Create-LC step 4 - invite team
-  const [emailInput, setEmailInput] = useState("");
-  const [emailInputError, setEmailInputError] = useState("");
-  const [inviteEmails, setInviteEmails] = useState<string[]>([]);
-  const [emailCodes, setEmailCodes] = useState<Record<string, string>>({});
-  const [emailRoles, setEmailRoles] = useState<Record<string, string>>({});
-  const [copiedEmail, setCopiedEmail] = useState<string | null>(null);
+  const inviteEmails: string[] = [];
+  const emailCodes: Record<string, string> = {};
+  const emailRoles: Record<string, string> = {};
   const generatedCode = "";
-  const [copied, setCopied] = useState(false);
-  const [revealLink, setRevealLink] = useState(false);
-  const [piShowAdvancedInvites, setPiShowAdvancedInvites] = useState(false);
 
   // Join-LC step 3 - profile
-  const [profileNameInput, setProfileName] = useState<string | null>(null);
+  const profileNameInput: string | null = null;
   const profileName = profileNameInput ?? resUserName;
-  const [profileBio, setProfileBio] = useState("");
+  const profileBio = "";
 
   const [submitting, setSubmitting] = useState(false);
   const [syncError, setSyncError] = useState("");
@@ -534,6 +528,9 @@ export default function OnboardingPage() {
         if (!pendingInvite && isLcPresident(xp)) setRole("president");
         if (!pendingInvite && xp.placement?.kind === "mc") setMcChosen(true);
       }
+      // Back from EXPA after "Continue with EXPA" failed: show why, on that step.
+      const expaError = new URLSearchParams(window.location.search).get("expa_error");
+      if (expaError) { setRole("member"); setStep(2); setSyncError(expaError); }
       try {
         const missing = sessionStorage.getItem("expa_missing");
         if (missing) { setExpaMissing(JSON.parse(missing)); sessionStorage.removeItem("expa_missing"); }
@@ -567,43 +564,19 @@ export default function OnboardingPage() {
     setStep(3); // → timezone step
   }
 
-  function handleJoinStep2Continue() {
-    if (inviteCode.trim().length >= 6) {
-      setIsJoining(true);
-      setTimeout(() => { setIsJoining(false); setStep(3); }, 1500);
+  // Members join through EXPA: connect it, then /waiting runs join_from_expa().
+  async function joinWithExpa() {
+    if (submitting) return;
+    setSubmitting(true);
+    setSyncError("");
+    try {
+      const { url } = await authedPost<{ url: string }>("/api/expa/connect", { then: "join" });
+      window.location.assign(url);
+    } catch (e) {
+      setSyncError(e instanceof Error ? e.message : String(e));
+      setSubmitting(false);
     }
   }
-
-  const handleAddEmail = useCallback(() => {
-    const trimmed = emailInput.trim();
-    if (!trimmed) { setEmailInputError("Please enter an email address."); return; }
-    if (!trimmed.includes("@")) { setEmailInputError("Please enter a valid email address."); return; }
-    if (inviteEmails.includes(trimmed)) { setEmailInputError("This email has already been added."); return; }
-    setEmailInputError("");
-    const code = "LC-" + Math.random().toString(36).substring(2, 8).toUpperCase();
-    setInviteEmails((prev) => [...prev, trimmed]);
-    setEmailCodes((prev) => ({ ...prev, [trimmed]: code }));
-    setEmailRoles((prev) => ({ ...prev, [trimmed]: "Member" }));
-    setEmailInput("");
-  }, [emailInput, inviteEmails]);
-
-  const handleCopyLink = useCallback(async () => {
-    try {
-      await navigator.clipboard.writeText(`${window.location.origin}/login?invite=${generatedCode}`);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch { /* ignore */ }
-  }, [generatedCode]);
-
-  const handleCopyEmailLink = useCallback(async (email: string) => {
-    const code = emailCodes[email];
-    if (!code) return;
-    try {
-      await navigator.clipboard.writeText(`${window.location.origin}/login?invite=${code}`);
-      setCopiedEmail(email);
-      setTimeout(() => setCopiedEmail(null), 2000);
-    } catch { /* ignore */ }
-  }, [emailCodes]);
 
   async function completeOnboarding() {
     if (submitting || !role) return;
@@ -800,7 +773,7 @@ export default function OnboardingPage() {
             <p role="status" style={{ fontSize: 13, color: "var(--color-body)", backgroundColor: "var(--color-navy-dim)", borderRadius: 8, padding: "10px 12px", margin: "-16px 0 24px", textAlign: "center" }}>
               {expaMissing.kind === "mc"
                 ? `${expaMissing.name || "Your MC"} isn't on ${APP_NAME} yet. Once your MCP sets it up, sign in with EXPA again and you'll join it automatically.`
-                : `${lcDisplayName(expaMissing.name) || "Your LC"} isn't on ${APP_NAME} yet. Once your LCP signs in with EXPA and sets it up, sign in again and you'll join it automatically. Or join now with an invite code.`}
+                : `${lcDisplayName(expaMissing.name) || "Your LC"} isn't on ${APP_NAME} yet. EXPA didn't say which LC it is, so your LCP needs to set it up first. Then sign in with EXPA again and you'll join it automatically.`}
             </p>
           )}
 
@@ -1040,9 +1013,13 @@ export default function OnboardingPage() {
             showDetectedBanner
             hideWorkingHours
           />
-          <NavButton large={isLarge} onClick={() => setStep(4)}>
-            Continue
+          <NavButton large={isLarge} onClick={completeOnboarding} disabled={submitting}>
+            {submitting ? "Setting up your LC…" : "Create my LC"}
           </NavButton>
+          {syncError && <p role="alert">{syncError}</p>}
+          <p style={{ fontFamily: "var(--font-roboto)", fontSize: 12, color: "var(--color-secondary)", margin: "12px 0 0" }}>
+            Your team joins with Continue with EXPA: no invite codes. Each one lands in their department with their EXPA role.
+          </p>
         </div>
       </div>
     );
@@ -1051,22 +1028,6 @@ export default function OnboardingPage() {
   // ── Step 2B: Member enters invite code ─────────────────────────────────
 
   if (step === 2 && role === "member") {
-    const inviteValid = inviteCode.trim().length >= 6;
-    const autoFilled = inviteCode.trim().length >= 6 && typeof localStorage !== "undefined" && !!localStorage.getItem("pendingInviteCode");
-
-    if (isJoining) {
-      return (
-        <div style={PAGE_WRAP}>
-          <div style={{ ...cardStyle(isLarge), textAlign: "center", padding: isLarge ? "72px 56px" : "56px 40px" }}>
-            <div style={{ display: "flex", justifyContent: "center" }}><BrandLogo size={36} /></div>
-            <p style={{ fontFamily: "var(--font-lora)", fontWeight: 600, fontSize: 18, color: "var(--color-navy)", marginTop: 20, marginBottom: 0 }}>
-              Joined! Setting up your workspace...
-            </p>
-          </div>
-        </div>
-      );
-    }
-
     return (
       <div style={PAGE_WRAP}>
         <div style={cardStyle(isLarge)}>
@@ -1074,300 +1035,11 @@ export default function OnboardingPage() {
           <StepDots current={3} total={JOIN_STEPS} />
           <SectionTitle
             large={isLarge}
-            title="Join your LC"
-            subtitle={autoFilled ? "Your invite code is ready. Just confirm below." : "Enter the invite code or paste the invite link your LCP shared with you."}
+            title="Join your LC with EXPA"
+            subtitle="No codes: EXPA tells us your LC and your role. If EXPA shows no position for you, your LCP lets you in."
           />
-
-          <Field label="Invite code">
-            <TextInput
-              large={isLarge}
-              value={inviteCode}
-              onChange={setInviteCode}
-              placeholder="e.g. CANOPY-XXXX"
-            />
-          </Field>
-
-          {!autoFilled && (
-            <p style={{ fontFamily: "var(--font-roboto)", fontSize: 12, color: "var(--color-secondary)", margin: "-8px 0 0" }}>
-              Don&apos;t have a code? Ask your LCP to share an invite link from Settings.
-            </p>
-          )}
-
-          <NavButton large={isLarge} onClick={handleJoinStep2Continue} disabled={!inviteValid}>
-            Continue
-          </NavButton>
-        </div>
-      </div>
-    );
-  }
-
-  // ── Step 4A: President invites the team ───────────────────────────────────────────────
-
-  if (step === 4 && role === "president") {
-    return (
-      <div style={PAGE_WRAP}>
-        <div style={cardStyle(isLarge)}>
-          <BackButton onClick={() => setStep(3)} />
-          <StepDots current={5} total={CREATE_STEPS} />
-          <SectionTitle
-            large={isLarge}
-            title="Invite your executive board and members"
-            subtitle="Add email addresses below. Each person gets a unique invite link tied to their address."
-          />
-
-          {/* Email add row */}
-          <div style={{ marginBottom: emailInputError ? 4 : 12 }}>
-            <div style={{ display: "flex", gap: 8 }}>
-              <input
-                type="email"
-                value={emailInput}
-                onChange={(e) => { setEmailInput(e.target.value); setEmailInputError(""); }}
-                onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); handleAddEmail(); } }}
-                placeholder="Add email"
-                aria-label="Add team member email"
-                style={{ ...inputStyle(isLarge), flex: 1, borderColor: emailInputError ? "#C0392B" : "var(--color-border)" }}
-                onFocus={(e) => { e.currentTarget.style.borderColor = emailInputError ? "#C0392B" : "var(--color-navy)"; }}
-                onBlur={(e) => { e.currentTarget.style.borderColor = emailInputError ? "#C0392B" : "var(--color-border)"; }}
-              />
-              <button
-                onClick={handleAddEmail}
-                style={{
-                  height: 44,
-                  padding: "0 16px",
-                  backgroundColor: "var(--color-navy)",
-                  color: "#fff",
-                  border: "none",
-                  borderRadius: 8,
-                  fontFamily: "var(--font-roboto)",
-                  fontWeight: 600,
-                  fontSize: 13,
-                  cursor: "pointer",
-                  whiteSpace: "nowrap",
-                  flexShrink: 0,
-                }}
-                onMouseEnter={(e) => { (e.currentTarget as HTMLElement).style.backgroundColor = "var(--color-navy-hover)"; }}
-                onMouseLeave={(e) => { (e.currentTarget as HTMLElement).style.backgroundColor = "var(--color-navy)"; }}
-              >
-                Add
-              </button>
-            </div>
-            {emailInputError && (
-              <p role="alert" style={{ fontFamily: "var(--font-roboto)", fontSize: 12, color: "#C0392B", margin: "4px 0 8px" }}>
-                {emailInputError}
-              </p>
-            )}
-          </div>
-
-          {/* Email chips */}
-          {inviteEmails.length > 0 && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 16 }}>
-              {inviteEmails.map((email) => (
-                <div
-                  key={email}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 8,
-                    padding: "6px 10px",
-                    backgroundColor: "var(--color-navy-dim)",
-                    border: "1px solid var(--color-border)",
-                    borderRadius: 8,
-                    fontFamily: "var(--font-roboto)",
-                    fontSize: 13,
-                    color: "var(--color-body)",
-                  }}
-                >
-                  <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {email}
-                  </span>
-                  {/* Role picker for each invite */}
-                  <select
-                    value={emailRoles[email] ?? "Member"}
-                    onChange={(e) => setEmailRoles((prev) => ({ ...prev, [email]: e.target.value }))}
-                    style={{ fontSize: 11, border: "1px solid var(--color-border)", borderRadius: 5, padding: "2px 4px", backgroundColor: "var(--color-surface)", fontFamily: "var(--font-roboto)", cursor: "pointer", flexShrink: 0 }}
-                    aria-label={`Role for ${email}`}
-                  >
-                    <option value="Member">Member</option>
-                    <option value="VP">VP</option>
-                  </select>
-                  <button
-                    onClick={() => handleCopyEmailLink(email)}
-                    aria-label={`Copy invite link for ${email}`}
-                    style={{
-                      flexShrink: 0,
-                      background: "none",
-                      border: "1px solid var(--color-border)",
-                      borderRadius: 6,
-                      cursor: "pointer",
-                      padding: "2px 8px",
-                      fontFamily: "var(--font-roboto)",
-                      fontSize: 11,
-                      fontWeight: 600,
-                      color: copiedEmail === email ? "#2E7D52" : "var(--color-navy)",
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {copiedEmail === email ? "Copied!" : "Copy link"}
-                  </button>
-                  <button
-                    onClick={() => {
-                      setInviteEmails((prev) => prev.filter((e) => e !== email));
-                      setEmailCodes((prev) => { const next = { ...prev }; delete next[email]; return next; });
-                      setEmailRoles((prev) => { const next = { ...prev }; delete next[email]; return next; });
-                    }}
-                    aria-label={`Remove ${email}`}
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      background: "none",
-                      border: "none",
-                      cursor: "pointer",
-                      padding: 0,
-                      color: "var(--color-secondary)",
-                      minWidth: 16,
-                      minHeight: 16,
-                      flexShrink: 0,
-                    }}
-                  >
-                    <X size={12} />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {/* Advanced: generic invite link */}
-          <div style={{ borderTop: "1px solid var(--color-border)", paddingTop: 14, marginTop: 8 }}>
-            <button
-              onClick={() => setPiShowAdvancedInvites(v => !v)}
-              style={{ display: "flex", alignItems: "center", gap: 6, backgroundColor: "transparent", border: "none", cursor: "pointer", padding: 0, fontSize: 12, fontWeight: 600, color: "var(--color-secondary)", fontFamily: "var(--font-roboto)" }}
-            >
-              <ChevronDown size={13} style={{ transform: piShowAdvancedInvites ? "rotate(180deg)" : "none", transition: "transform 150ms" }} />
-              Advanced
-            </button>
-            {piShowAdvancedInvites && (
-              <div style={{ marginTop: 10 }}>
-                <p style={{ fontSize: 12, color: "var(--color-secondary)", marginTop: 0, marginBottom: 10 }}>
-                  This generic link lets anyone who has it join your LC as a Member. Use with caution.
-                </p>
-                <button
-                  onClick={handleCopyLink}
-                  style={{
-                    display: "flex", alignItems: "center", justifyContent: "center", gap: 8,
-                    width: "100%", minHeight: 40, fontFamily: "var(--font-roboto)", fontWeight: 600, fontSize: 13,
-                    color: copied ? "#2E7D52" : "var(--color-navy)", background: "none",
-                    border: "1px solid var(--color-border)", borderRadius: 8, padding: "10px 16px", cursor: "pointer",
-                    transition: "color 150ms ease, border-color 150ms ease",
-                  }}
-                >
-                  {copied ? "Copied!" : "Copy generic invite link"}
-                </button>
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 6, marginTop: 4 }}>
-                  <p style={{ fontFamily: "var(--font-roboto)", fontSize: 11, color: "var(--color-secondary)", margin: 0, letterSpacing: revealLink ? 0 : "0.05em" }}>
-                    {revealLink
-                      ? (typeof window !== "undefined" ? `${window.location.origin}/login?invite=${generatedCode}` : `/login?invite=${generatedCode}`)
-                      : `${process.env.NEXT_PUBLIC_APP_URL ?? (typeof window !== "undefined" ? window.location.origin : "")}/login?invite=••••••••`}
-                  </p>
-                  <button type="button" onClick={() => setRevealLink(v => !v)}
-                    style={{ background: "none", border: "none", cursor: "pointer", fontFamily: "var(--font-roboto)", fontSize: 11, color: "var(--color-navy)", textDecoration: "underline", padding: 0 }}>
-                    {revealLink ? "Hide" : "Reveal"}
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-
-          <NavButton large={isLarge} onClick={completeOnboarding} disabled={submitting}>
-            {submitting ? "Setting up your workspace…" : "Go to my workspace"}
-          </NavButton>
-          {syncError && <p role="alert">{syncError}</p>}
-
-          <button
-            onClick={completeOnboarding} disabled={submitting}
-            style={{ display: "block", width: "100%", textAlign: "center", fontFamily: "var(--font-roboto)", fontWeight: 400, fontSize: 13, color: "var(--color-secondary)", background: "none", border: "none", cursor: "pointer", marginTop: 12, padding: 0, minHeight: 36 }}
-            onMouseEnter={(e) => { (e.currentTarget as HTMLElement).style.textDecoration = "underline"; }}
-            onMouseLeave={(e) => { (e.currentTarget as HTMLElement).style.textDecoration = "none"; }}
-          >
-            Skip for now
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  // ── Member step 3: profile ────────────────────────────────────────────
-
-  if (step === 3 && role === "member") {
-    const canContinue = profileName.trim().length > 0;
-
-    return (
-      <div style={PAGE_WRAP}>
-        <div style={cardStyle(isLarge)}>
-          <BackButton onClick={() => setStep(2)} />
-          <StepDots current={4} total={JOIN_STEPS} />
-          <SectionTitle large={isLarge} title="Set up your profile" />
-
-          <Field label="Full name">
-            <TextInput large={isLarge} value={profileName} onChange={setProfileName} placeholder="Full name" />
-          </Field>
-
-          <div style={{ marginBottom: 16 }}>
-            <FieldLabel>Bio (optional)</FieldLabel>
-            <textarea
-              value={profileBio}
-              onChange={(e) => setProfileBio(e.target.value)}
-              rows={3}
-              placeholder="Tell your LC a bit about yourself and what you do in AIESEC."
-              style={{
-                display: "block",
-                width: "100%",
-                border: "1px solid var(--color-border)",
-                borderRadius: 8,
-                padding: "10px 14px",
-                fontFamily: "var(--font-roboto)",
-                fontWeight: 400,
-                fontSize: 14,
-                color: "var(--color-body)",
-                outline: "none",
-                boxSizing: "border-box",
-                resize: "vertical",
-                minHeight: 88,
-                lineHeight: 1.5,
-              }}
-              onFocus={(e) => { e.currentTarget.style.borderColor = "var(--color-navy)"; }}
-              onBlur={(e) => { e.currentTarget.style.borderColor = "var(--color-border)"; }}
-            />
-          </div>
-
-          <NavButton large={isLarge} onClick={() => setStep(4)} disabled={!canContinue}>
-            Continue
-          </NavButton>
-        </div>
-      </div>
-    );
-  }
-
-  // ── Member step 4: time zone ───────────────────────────────────────────
-
-  if (step === 4 && role === "member") {
-    return (
-      <div style={PAGE_WRAP}>
-        <div style={cardStyle(isLarge)}>
-          <BackButton onClick={() => setStep(3)} />
-          <StepDots current={5} total={JOIN_STEPS} />
-          <SectionTitle
-            large={isLarge}
-            title="Your time zone"
-            subtitle="So reminders, the weekly email and tabling times show in your time. You can connect Google Calendar later in the Calendar."
-          />
-          <WorkingHoursEditor
-            timezone={resTimezone}
-            onTimezoneChange={setResTimezone}
-            showDetectedBanner
-            hideWorkingHours
-          />
-          <NavButton large={isLarge} onClick={completeOnboarding} disabled={submitting}>
-            {submitting ? "Setting up your workspace…" : "Go to my workspace"}
+          <NavButton large={isLarge} onClick={joinWithExpa} disabled={submitting}>
+            {submitting ? "Opening EXPA…" : "Continue with EXPA"}
           </NavButton>
           {syncError && <p role="alert">{syncError}</p>}
         </div>

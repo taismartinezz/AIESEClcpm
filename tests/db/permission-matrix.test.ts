@@ -268,6 +268,7 @@ const readCases = {
   lc_in_mc: 'select lc_in_mc($1, $2) as value',
   lc_mc_name: 'select lc_mc_name($1) as value',
   lc_national: 'select * from lc_national($1)',
+  lc_puzzle: 'select lc_puzzle($1) as value',
   lc_role: 'select lc_role($1) as value',
   lc_term_start: 'select lc_term_start($1) as value',
   lcs_in_country: "select * from lcs_in_country('XX')",
@@ -338,6 +339,14 @@ function assertRead(name: string, rows: Row[], a: Actor, s: Site) {
       if (!own) return empty();
       expect(rows).toHaveLength(1); expect(rows[0]).toMatchObject({ mc_id: s.mc, mc_name: `Matrix MC ${mcs.indexOf(s.mc)}` });
       expect(Object.keys(rows[0]).sort()).toEqual(['mc_id', 'mc_name', 'term_start']); return;
+    }
+    case 'lc_puzzle': {
+      if (!own) return scalar(null);
+      expect(rows).toHaveLength(1);
+      const p = rows[0].value as Record<string, unknown>;
+      expect(p.can_manage, `${a.role}/lc_puzzle`).toBe(lcp);
+      if (!lcp) { expect(p.requests).toBeNull(); expect(p.missing_elsewhere).toBeNull(); }
+      return;
     }
     case 'lc_finance_keeper': return expect(rows).toEqual(own ? [{ has_keeper: true, reviewed_on: null }] : []);
     case 'get_area_pulse': case 'get_exec_pulse': case 'get_member_pulse': {
@@ -421,12 +430,14 @@ describe('data function inventory', () => {
 });
 
 const mutationCases = {
+  accept_join_request: 'select accept_join_request($7) as value',
   accept_mcp_handover: 'select accept_mcp_handover($2) as value',
   adjust_goal_value: 'select adjust_goal_value($7, 1) as value',
   cancel_mcp_handover: 'select cancel_mcp_handover($2) as value',
   create_demo_lc: 'select create_demo_lc() as value',
   create_mc: "select create_mc('Temporary permission test', 'ZZ') as value",
   create_tabling_slots: "select create_tabling_slots($1, now()+interval '1 day', now()+interval '2 days', 'Location', 'Test', 2, $3) as value",
+  decline_join_request: 'select decline_join_request($7) as value',
   delete_demo_lc: 'select delete_demo_lc($1) as value',
   disconnect_expa: 'select disconnect_expa() as value',
   disconnect_google_calendar: 'select disconnect_google_calendar() as value',

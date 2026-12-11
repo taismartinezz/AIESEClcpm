@@ -122,6 +122,8 @@ export interface ExpaProfile {
   positions: { role: string | null; fn: string | null; office?: ExpaOffice | null }[];
   /** Where sign-in puts them (src/lib/expa-profile.ts placementFromExpa); set by the server. */
   placement?: ExpaPlacement | null;
+  /** With no position: the home LC they ask to join (its LCP accepts them); set by the server. */
+  homeLc?: { expaId: string | null; name: string | null; country: string | null } | null;
 }
 
 /** The committee a position is held in: an LC, an MC (tag "LC" / "MC"), or something else. */

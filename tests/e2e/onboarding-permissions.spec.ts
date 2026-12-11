@@ -12,22 +12,21 @@ for (const role of ['president', 'member'] as const) {
       await page.getByPlaceholder('Full name').fill('Test President');
       await page.getByRole('button', { name: 'Continue', exact: true }).click();
       await expect(page.getByText('Your time zone', { exact: true })).toBeVisible();
-      await page.getByRole('button', { name: 'Continue', exact: true }).click();
-      await expect(page.getByRole('heading', { name: 'Invite your executive board and members' })).toBeVisible();
+      // No invite step: the team joins with EXPA.
+      await expect(page.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '4');
+      await expect(page.getByRole('progressbar')).toHaveAttribute('aria-valuemax', '4');
+      await expect(page.getByText(/Your team joins with Continue with EXPA/)).toBeVisible();
+      await expect(page.getByText(/Team wellbeing check-ins|A quick preview of what to expect|Try it out/)).toHaveCount(0);
+      await page.getByRole('button', { name: 'Create my LC' }).click();
+      await expect(page.getByRole('heading', { name: /Team wellbeing check-ins|Check-ins/, exact: true })).toHaveCount(0);
+      await expect(page).not.toHaveURL(/\/checkin/);
     } else {
-      await page.getByPlaceholder('e.g. CANOPY-XXXX').fill('LC-TESTING');
-      await page.getByRole('button', { name: 'Continue', exact: true }).click();
-      await page.getByPlaceholder('Full name').fill('Test Member');
-      await page.getByRole('button', { name: 'Continue', exact: true }).click();
-      await expect(page.getByText('Your time zone', { exact: true })).toBeVisible();
+      // No invite code: members join with EXPA.
+      await expect(page.getByText('Join your LC with EXPA', { exact: true })).toBeVisible();
+      await expect(page.getByPlaceholder('e.g. CANOPY-XXXX')).toHaveCount(0);
+      await expect(page.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '3');
+      await expect(page.getByRole('progressbar')).toHaveAttribute('aria-valuemax', '3');
+      await expect(page.getByRole('button', { name: 'Continue with EXPA' })).toBeVisible();
     }
-    await expect(page.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '5');
-    await expect(page.getByRole('progressbar')).toHaveAttribute('aria-valuemax', '5');
-    await expect(page.getByRole('button', { name: 'Go to my workspace' })).toBeVisible();
-    await expect(page.getByText(/Team wellbeing check-ins|A quick preview of what to expect|Try it out/)).toHaveCount(0);
-    // Final action submits instead of navigating to the former check-in preview.
-    await page.getByRole('button', { name: 'Go to my workspace' }).click();
-    await expect(page.getByRole('heading', { name: /Team wellbeing check-ins|Check-ins/, exact: true })).toHaveCount(0);
-    await expect(page).not.toHaveURL(/\/checkin/);
   });
 }

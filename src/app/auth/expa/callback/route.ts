@@ -2,7 +2,7 @@ import { cookies } from "next/headers";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { serviceClient } from "@/lib/server-db";
 import { APP_NAME } from "@/lib/brand";
-import { currentPerson, exchangeCode, expiresAt, fetchProfile, EXPA_STATE_COOKIE } from "@/lib/expa-server";
+import { currentPerson, exchangeCode, expiresAt, fetchProfile, saveLcRoster, EXPA_STATE_COOKIE } from "@/lib/expa-server";
 import type { ExpaProfile } from "@/lib/expa-sync";
 
 type Person = Awaited<ReturnType<typeof currentPerson>>;
@@ -12,6 +12,8 @@ type Tokens = Awaited<ReturnType<typeof exchangeCode>>;
 // back, for both flows:
 //   connect  (Pipeline > Connect EXPA, already signed in): store the tokens,
 //            back to /pipeline?expa=connected or ?expa=error&reason=….
+//   join     (onboarding, already signed in): the same, then /waiting, which
+//            puts them in their LC.
 //   login    (Continue with EXPA on the login page): find or create the app
 //            account, store the tokens, and finish the sign-in on
 //            /auth/expa/finish with a one-time link. Errors go to /login.
@@ -33,7 +35,9 @@ export async function GET(request: Request) {
     ? await db.from("expa_oauth_states").delete().eq("state", state).select("purpose, user_id, created_at").maybeSingle()
     : { data: null };
   const login = pending?.purpose === "login";
-  const fail = (reason: string) => (login ? toLogin(reason) : toPipeline({ expa: "error", reason }));
+  const fail = (reason: string) => (login ? toLogin(reason)
+    : pending?.purpose === "join" ? Response.redirect(`${url.origin}/onboarding?${new URLSearchParams({ expa_error: reason })}`, 303)
+    : toPipeline({ expa: "error", reason }));
 
   if (url.searchParams.get("error")) return fail(url.searchParams.get("error_description") ?? "EXPA didn't allow it.");
   if (!db) return fail("The server isn't set up for EXPA (SUPABASE_SERVICE_ROLE_KEY missing).");
@@ -45,9 +49,14 @@ export async function GET(request: Request) {
     const tokens = await exchangeCode(code, url.origin);
     const me = await currentPerson(tokens.access_token);
     const profile = await fetchProfile(tokens.access_token, me);
+    // The LC's structure on EXPA, for the puzzle; before joining, so an LC
+    // started now gets its departments from it.
+    await saveLcRoster(db, tokens.access_token, profile);
     if (!login) {
       const err = await saveConnection(db, pending.user_id as string, me, tokens, profile);
-      return err ? fail(err) : toPipeline({ expa: "connected" });
+      if (err) return fail(err);
+      // From onboarding: /waiting runs join_from_expa() and opens their LC.
+      return pending.purpose === "join" ? Response.redirect(`${url.origin}/waiting`, 303) : toPipeline({ expa: "connected" });
     }
 
     const account = await accountFor(db, me);

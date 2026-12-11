@@ -5,7 +5,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { APPLICATIONS_QUERY, CURRENT_PERSON_QUERY, POSITIONS_QUERY, POSITIONS_QUERY_BASIC, PROFILE_QUERY, profileFromExpa, type ExpaApplication, type ExpaProfile } from "@/lib/expa-sync";
-import { placementFromExpa } from "@/lib/expa-profile";
+import { homeLcFromExpa, placementFromExpa, rosterFromExpa, type RosterEntry } from "@/lib/expa-profile";
 
 const AUTHORIZE_URL = "https://auth.aiesec.org/oauth/authorize";
 const TOKEN_URL = "https://auth.aiesec.org/oauth/token";
@@ -89,7 +89,46 @@ export async function fetchProfile(token: string, me: Awaited<ReturnType<typeof 
     gql<Extra>(token, POSITIONS_QUERY).catch(() => gql<Extra>(token, POSITIONS_QUERY_BASIC)).catch(() => null),
   ]);
   const profile = profileFromExpa({ ...me, ...(extra?.currentPerson ?? {}), ...(positions?.currentPerson ?? {}) });
-  return { ...profile, placement: placementFromExpa(profile) };
+  const placement = placementFromExpa(profile);
+  return { ...profile, placement, homeLc: placement ? null : homeLcFromExpa(profile) };
+}
+
+// An LC's current positions. NOT YET CHECKED against the live GIS schema (it
+// needs a signed-in member's token): if AIESEC names these differently, fix
+// the queries here, at gis-api.aiesec.org/graphiql. Tried in order; when all
+// fail, the puzzle simply shows who has joined, without EXPA's totals.
+const LC_ROSTER_QUERIES = [
+  `query Roster($id: ID!) { committee(id: $id) { member_positions(per_page: 500) { data { person { id full_name } role { name } function { name } } } } }`,
+  `query Roster($id: Int) { allMemberPositions(per_page: 500, filters: { committee: $id, status: "current" }) { data { person { id full_name } role { name } function { name } } } }`,
+];
+
+/** The LC's positions on EXPA, or null when GIS won't say. */
+export async function fetchLcRoster(token: string, lcId: string): Promise<RosterEntry[] | null> {
+  for (const [i, query] of LC_ROSTER_QUERIES.entries()) {
+    try {
+      const roster = rosterFromExpa(await gql<unknown>(token, query, { id: i === 0 ? lcId : Number(lcId) }));
+      if (roster.length) return roster;
+    } catch { /* try the next shape */ }
+  }
+  return null;
+}
+
+/** Replace what's saved of the LC's structure, when EXPA gave one. Never fails the sign-in. */
+export async function saveLcRoster(db: SupabaseClient, token: string, profile: ExpaProfile): Promise<void> {
+  const lcId = profile.placement?.kind === "lc" ? profile.placement.expaId : null;
+  if (!lcId) return;
+  try {
+    const roster = await fetchLcRoster(token, lcId);
+    if (!roster) return;
+    const now = new Date().toISOString();
+    const rows = roster.map((r) => ({
+      expa_lc_id: lcId, expa_person_id: r.expaPersonId, full_name: r.fullName, role: r.role, department: r.department, synced_at: now,
+    }));
+    const { error } = await db.from("expa_lc_roster").upsert(rows, { onConflict: "expa_lc_id,expa_person_id" });
+    if (error) return;
+    // People who no longer hold a position there.
+    await db.from("expa_lc_roster").delete().eq("expa_lc_id", lcId).lt("synced_at", now);
+  } catch { /* the puzzle shows what's saved */ }
 }
 
 /** A usable access token for the member, renewing it when it has expired. */

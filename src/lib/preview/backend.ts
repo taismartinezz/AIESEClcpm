@@ -278,6 +278,34 @@ function periodStarts(): string[] {
 
 const importResult = (n: number) => [{ inserted: n, updated: 0, failed: 0, errors: [] }];
 
+// The puzzle's people waiting for the LCP, and who EXPA lists that hasn't joined: fictional.
+let previewJoinRequests = [{ id: "30000000-0000-4000-8000-000000000001", name: "Jordan Ellery", created_at: new Date().toISOString() }];
+const PREVIEW_ROSTER_MISSING: Record<string, { name: string; role: "vp" | "member" }[]> = {
+  "Outgoing Global Talent/Teacher": [{ name: "Noor Halvorsen", role: "vp" }],
+  "Talent Management": [{ name: "Ravi Okonkwo-Lind", role: "member" }],
+};
+
+function previewPuzzle(t: Tables, me: string): Row {
+  const members = t.team_members.filter((m) => m.project_id === PREVIEW_LC_ID);
+  const name = (uid: unknown) => (t.user_profiles.find((p) => p.id === uid)?.name as string | undefined) ?? null;
+  const pres = members.find((m) => m.user_id === me)?.role === "president";
+  const departments = t.departments.filter((d) => d.project_id === PREVIEW_LC_ID)
+    .sort((a, b) => (a.sort_order as number) - (b.sort_order as number))
+    .map((d) => {
+      const joined = members.filter((m) => m.department_id === d.id).length;
+      const missing = PREVIEW_ROSTER_MISSING[d.name as string] ?? [];
+      return { id: d.id, name: d.name, color: d.color, vp: name(d.vp_user_id), joined, expected: joined + missing.length,
+               missing: pres || d.vp_user_id === me ? missing : null };
+    });
+  const expected = departments.reduce((n, d) => n + d.expected, 0) + members.filter((m) => !m.department_id).length;
+  return {
+    joined: members.length, expected, synced_at: new Date().toISOString(),
+    president: name(members.find((m) => m.role === "president")?.user_id), president_expected: null,
+    without_department: members.filter((m) => !m.department_id && m.role !== "president").length,
+    departments, missing_elsewhere: pres ? [] : null, requests: pres ? previewJoinRequests : null, can_manage: pres,
+  };
+}
+
 function rpc(name: string, args: Row): Response {
   const t = tables();
   const me = PREVIEW_USER_ID;
@@ -286,6 +314,10 @@ function rpc(name: string, args: Row): Response {
     case "lcs_in_country": return json([]);   // the demo LC is the only one in preview
     case "run_routines": return json(0);
     case "expa_profile": return json(null);     // no EXPA in preview
+    case "lc_puzzle": return json(previewPuzzle(t, me));
+    case "accept_join_request": case "decline_join_request":
+      previewJoinRequests = previewJoinRequests.filter((r) => r.id !== args.p_request);
+      return json(null);
     case "touch_last_seen": return json(null);
     case "lc_mc_name": return json(null);
     case "mc_dashboard": return json([]);
