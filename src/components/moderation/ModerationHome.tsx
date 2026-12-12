@@ -7,6 +7,8 @@ import { supabase, isSupabaseConfigured } from "@/lib/supabase";
 import { isAppModerator } from "@/lib/postAuthRedirect";
 import BrandLogo from "@/components/ui/BrandLogo";
 import FeatureRequests from "@/components/helper/FeatureRequests";
+import AppMetrics from "@/components/moderation/AppMetrics";
+import { Tabs } from "@/components/lc/ui";
 
 /**
  * The moderators' home: outside the LC shell, so a moderator needs no LC, MC
@@ -17,6 +19,7 @@ export default function ModerationHome() {
   const [ready, setReady] = useState(false);
   const [hasLc, setHasLc] = useState(false);
   const [hasMc, setHasMc] = useState(false);
+  const [tab, setTab] = useState<"metrics" | "requests">("metrics");
 
   useEffect(() => {
     if (!isSupabaseConfigured) { router.replace("/"); return; }
@@ -47,16 +50,21 @@ export default function ModerationHome() {
         borderBottom: "1px solid var(--color-border, #DDE1E7)", backgroundColor: "var(--color-surface, #fff)",
       }}>
         <BrandLogo size={28} />
-        <h1 style={{ fontSize: 16, fontWeight: 700, margin: 0, flex: 1, color: "var(--color-body)" }}>Moderation</h1>
+        <h1 style={{ fontSize: 16, fontWeight: 700, margin: 0, flex: 1, color: "var(--color-body)" }}>Admin</h1>
         {ready && hasLc && <Link href="/" style={link}>Open your LC</Link>}
         {ready && hasMc && <Link href="/mc" style={link}>Open your MC</Link>}
         <button type="button" onClick={signOut} style={{ ...link, background: "none", border: "none", padding: 0, cursor: "pointer", fontWeight: 400 }}>
           Sign out
         </button>
       </header>
-      <main style={{ padding: "16px clamp(16px, 3vw, 28px)", maxWidth: 1000 }}>
+      <main style={{ padding: "16px clamp(16px, 3vw, 28px)", maxWidth: 1200 }}>
         {ready
-          ? <FeatureRequests />
+          ? (
+            <>
+              <Tabs value={tab} onChange={setTab} tabs={[{ id: "metrics", label: "Metrics" }, { id: "requests", label: "Feature requests" }]} />
+              <div style={{ marginTop: 16 }}>{tab === "metrics" ? <AppMetrics /> : <FeatureRequests />}</div>
+            </>
+          )
           : <div className="animate-pulse" style={{ height: 200, borderRadius: 10, backgroundColor: "var(--color-dimmed-bg, #EEF1F5)" }} />}
       </main>
     </div>

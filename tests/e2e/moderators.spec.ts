@@ -12,6 +12,15 @@ const SESSION = {
   access_token: 'mock-access-token', token_type: 'bearer', expires_in: 3600,
   expires_at: Math.floor(Date.now() / 1000) + 3600, refresh_token: 'mock-refresh-token', user: USER,
 }
+const METRICS = {
+  generated_at: '2026-12-12T10:00:00Z',
+  totals: { registered: 52, new_7d: 9, onboarded: 46, dau: 18, wau: 31, mau: 44, lcs: 7, lcs_active: 6, mcs: 1, ratings: 20, rating_avg: 4.3, satisfied: 18 },
+  weekly: [{ week: '2026-12-07', registered: 52, new_users: 9, active: 31 }],
+  retention: [{ cohort: '2026-11-30', size: 10, weeks: [7] }],
+  features: [{ feature: 'tasks', users_7d: 25, users_28d: 40 }],
+  lcs: [{ name: 'AIESEC in Sample City', mc: 'AIESEC in Sample Country', members: 12, active_7d: 9, active_28d: 11, last_active: '2026-12-12' }],
+  comments: [{ rating: 5, comment: 'Saves me an hour a week', at: '2026-12-10' }],
+}
 const json = (body: unknown) => ({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
 
 /** Signed out, with Supabase answering: a password sign-in works; is_app_moderator() says `moderator`. */
@@ -23,6 +32,7 @@ async function mockSupabase(page: Page, moderator: boolean, extra: { profile?: b
   await page.route('**/rest/v1/**', (route) => {
     const url = route.request().url()
     if (url.includes('/rpc/is_app_moderator')) return route.fulfill(json(moderator))
+    if (url.includes('/rpc/app_metrics')) return route.fulfill(json(moderator ? METRICS : null))
     if (url.includes('/feature_requests')) return route.fulfill(json([
       { id: 'r1', question: 'Can I export the pipeline?', role: 'vp', page: '/pipeline', closest: [], status: 'new', created_at: '2026-11-01T10:00:00Z', created_by: 'someone' },
     ]))
@@ -59,9 +69,28 @@ test.describe('Moderator sign-in at /moderators', () => {
     await page.goto('/moderators')
     await signIn(page)
     await expect(page).toHaveURL(/\/moderation$/, { timeout: 15000 })
+    await page.getByRole('tab', { name: 'Feature requests' }).click()
     await expect(page.getByText('Can I export the pipeline?')).toBeVisible()
     await expect(page.getByRole('link', { name: 'Open your LC' })).toHaveCount(0)
     await expect(page.getByText(/connect expa/i)).toHaveCount(0)
+  })
+
+  test('a moderator sees the app metrics against the launch targets', async ({ page }) => {
+    await mockSupabase(page, true)
+    await page.goto('/moderators')
+    await signIn(page)
+    await expect(page).toHaveURL(/\/moderation$/, { timeout: 15000 })
+    const targets = page.getByRole('region', { name: 'Targets' })
+    await expect(targets).toContainText('Registered users52')
+    await expect(targets).toContainText('✓ Target 50')
+    await expect(targets).toContainText('Weekly active users31')
+    await expect(targets).toContainText('Target 35+')
+    await expect(targets).toContainText('Onboarding completion88%')
+    await expect(targets).toContainText('User satisfaction90%')
+    await expect(page.getByRole('region', { name: 'LCs' })).toContainText('AIESEC in Sample City')
+    await expect(page.getByRole('region', { name: 'Feature adoption' })).toContainText('Tasks')
+    await expect(page.getByText('Saves me an hour a week')).toBeVisible()
+    if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/metrics.png`, fullPage: true })
   })
 
   test('someone who isn\'t a moderator gets the error and is signed out again', async ({ page }) => {

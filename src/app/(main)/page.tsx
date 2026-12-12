@@ -16,6 +16,7 @@ import { TodayWidget } from "./_components/TodayWidget";
 import { LcWinsWidget } from "./_components/LcWinsWidget";
 import NationalCard from "@/components/dashboard/NationalCard";
 import ConferencesCard from "@/components/dashboard/ConferencesCard";
+import RateAppCard from "@/components/dashboard/RateAppCard";
 import ThisWeekCard from "@/components/dashboard/ThisWeekCard";
 import GettingStartedCard from "@/components/dashboard/GettingStartedCard";
 import { DemoBanner } from "@/components/lc/DemoLc";
@@ -559,6 +560,7 @@ export default function DashboardPage() {
           <ThisWeekCard projectId={activeProjectId} role={role} departments={departments} ledDepartmentIds={ledDepartmentIds} />
         )}
         {role && isSupabaseConfigured && <ConferencesCard userId={ctxUserId} />}
+        {role && <RateAppCard />}
         {role && isSupabaseConfigured && (
           <NationalCard projectId={activeProjectId} role={role} departments={departments} ledDepartmentIds={ledDepartmentIds} />
         )}

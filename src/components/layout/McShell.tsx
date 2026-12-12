@@ -1,5 +1,6 @@
 "use client";
 
+import { useActivityTracking } from "@/hooks/useActivityTracking";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -20,6 +21,7 @@ import { APP_NAME } from "@/lib/brand";
  * the others a way to join or create one.
  */
 export default function McShell({ children }: { children: React.ReactNode }) {
+  useActivityTracking();
   const router = useRouter();
   const [ready, setReady] = useState(!isSupabaseConfigured);
   const [inAnLc, setInAnLc] = useState(false);

@@ -1,5 +1,6 @@
 "use client";
 
+import { useActivityTracking } from "@/hooks/useActivityTracking";
 import type { UserProfileRecord, ProjectRecord } from "@/types/database-records";
 
 import { useState, useEffect, useMemo, useRef } from "react";
@@ -712,6 +713,7 @@ function projectInitials(name: string): string {
 }
 
 export default function AppShell({ children }: { children: React.ReactNode }) {
+  useActivityTracking();
   const pathname = usePathname();
   const router = useRouter();
   const { projectId, lcs, subProjectId, subProjects, activeScope, setActiveSubProject, setActiveScope, role: lcRole, isLoading: lcLoading } = useProject();

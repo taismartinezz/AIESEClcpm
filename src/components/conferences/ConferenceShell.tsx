@@ -1,5 +1,6 @@
 "use client";
 
+import { useActivityTracking } from "@/hooks/useActivityTracking";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -15,6 +16,7 @@ import { APP_NAME } from "@/lib/brand";
  * back to wherever you came from (your LC, National, or both).
  */
 export default function ConferenceShell({ children }: { children: React.ReactNode }) {
+  useActivityTracking();
   const router = useRouter();
   const [ready, setReady] = useState(!isSupabaseConfigured);
   const [inAnLc, setInAnLc] = useState(false);

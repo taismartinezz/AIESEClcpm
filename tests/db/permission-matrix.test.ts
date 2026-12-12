@@ -312,6 +312,8 @@ const readCases = {
   in_lc_of_mc: 'select in_lc_of_mc($2, $1) as value',
   in_led_department: 'select in_led_department($1, $4) as value',
   is_app_moderator: 'select is_app_moderator() as value',
+  app_metrics: 'select app_metrics() as value',
+  should_rate_app: 'select should_rate_app() as value',
   is_conference_admin: 'select is_conference_admin($7) as value',
   is_conference_mc: 'select is_conference_mc($7) as value',
   is_conference_member: 'select is_conference_member($7) as value',
@@ -362,7 +364,9 @@ function assertRead(name: string, rows: Row[], a: Actor, s: Site) {
   const empty = () => expect(rows, `${a.role}/${name}`).toEqual([]);
   switch (name) {
     case '_expa_id_free': case 'auth_uid_is_sub_project_member': case 'auth_uid_shares_sub_project':
-    case 'can_manage_sub_project': case 'can_manage_tabling_slot': case 'has_pending_project_invite': case 'is_app_moderator': return scalar(false);
+    case 'can_manage_sub_project': case 'can_manage_tabling_slot': case 'has_pending_project_invite': case 'is_app_moderator': case 'should_rate_app': return scalar(false);
+    // Moderators only; the matrix has no moderators.
+    case 'app_metrics': return scalar(null);
     // Conference reads against a conference that doesn't exist: nothing, for anyone.
     // Real conferences are covered by "conference reads" below.
     case 'can_see_registrations': case 'can_edit_session': case 'can_manage_agenda': case 'can_plan_conference': case 'can_see_conference': case 'is_conference_admin': case 'is_conference_mc': case 'is_conference_member': return scalar(false);
@@ -539,9 +543,11 @@ const mutationCases = {
   tabling_sign_up: 'select tabling_sign_up($7) as value',
   tabling_withdraw: 'select tabling_withdraw($7) as value',
   touch_last_seen: 'select touch_last_seen() as value',
+  record_activity: "select record_activity('tasks') as value",
+  rate_app: 'select rate_app(4) as value',
   unlink_lc_from_mc: 'select unlink_lc_from_mc($1) as value',
 };
-const selfMutations = new Set(['create_mc', 'create_demo_lc', 'disconnect_expa', 'disconnect_google_calendar', 'join_from_expa', 'touch_last_seen']);
+const selfMutations = new Set(['create_mc', 'create_demo_lc', 'disconnect_expa', 'disconnect_google_calendar', 'join_from_expa', 'touch_last_seen', 'record_activity', 'rate_app']);
 
 describe('conference reads', () => {
   it('admins, members and linked LCs get what is theirs; another MC or LC nothing', async () => {
