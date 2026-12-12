@@ -1,11 +1,12 @@
 import { test, expect } from '@playwright/test'
 import { setupAuthMocks } from './helpers/mocks'
+import { PHONE, expectNoSidewaysScroll } from './helpers/layout'
 
 // Members check the app on their phones: no page may scroll sideways at 390 px.
 const PAGES = ['/', '/tasks', '/pipeline', '/goals', '/partners', '/outreach', '/attendance', '/tabling', '/finance',
-  '/drive', '/handover', '/members', '/team', '/checkin', '/help', '/settings', '/mc']
+  '/drive', '/handover', '/members', '/team', '/checkin', '/help', '/settings', '/mc', '/conferences']
 
-test.use({ viewport: { width: 390, height: 844 } })
+test.use({ viewport: PHONE })
 
 for (const path of PAGES) {
   test(`no sideways scroll on ${path}`, async ({ page }) => {
@@ -14,15 +15,15 @@ for (const path of PAGES) {
     await page.goto(path)
     await page.waitForLoadState('networkidle')
     await page.waitForTimeout(300)
-    const overflow = await page.evaluate(() => {
-      const doc = document.documentElement
-      const wide = [...document.querySelectorAll('body *')]
-        .filter((el) => el.getBoundingClientRect().right > doc.clientWidth + 1 && getComputedStyle(el).position !== 'fixed')
-        .filter((el) => !el.closest('[style*="overflow"]') || el.closest('[style*="overflow-x: auto"], [style*="overflow: auto"]') === null)
-        .slice(0, 3).map((el) => `${el.tagName.toLowerCase()}.${(el as HTMLElement).className || ''} ${Math.round(el.getBoundingClientRect().right)}px`)
-      return { scroll: doc.scrollWidth - doc.clientWidth, wide }
-    })
     await page.screenshot({ path: `test-results/mobile${path === '/' ? '-dashboard' : path.replace(/\//g, '-')}.png`, fullPage: false })
-    expect(overflow.scroll, `wider than the screen: ${overflow.wide.join(', ')}`).toBeLessThanOrEqual(1)
+    await expectNoSidewaysScroll(page)
   })
 }
+
+test('an unknown address shows a friendly page, not a blank screen', async ({ page }) => {
+  await setupAuthMocks(page, 'president')
+  await page.goto('/this-page-does-not-exist')
+  await expect(page.getByRole('heading', { name: 'Page not found' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Go to dashboard' })).toHaveAttribute('href', '/')
+  await expectNoSidewaysScroll(page)
+})

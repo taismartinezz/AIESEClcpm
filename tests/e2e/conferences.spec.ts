@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test'
 import { setupAuthMocks } from './helpers/mocks'
+import { PHONE, expectNoSidewaysScroll } from './helpers/layout'
 
 // Smoke test for the OC flow: MC creates → member applies → MC accepts → member sees the OC.
 // The mocks are static, so each step loads the state the previous step leaves in the database
@@ -261,5 +262,45 @@ test.describe('Conferences: registration privacy', () => {
     const body = await (async () => { await expect.poll(() => rpcBody(page, 'register_for_conference')).toContain('conf-1'); return rpcBody(page, 'register_for_conference') })()
     expect(body).toContain('"p_project_id":"project-abc"')
     expect(body).toContain('"p_dietary":"Vegan"')
+  })
+})
+
+test.describe('Conferences on a phone', () => {
+  test.use({ viewport: PHONE })
+  const base = { ...CONF, status: 'registration_open', main_message: 'Own It', fee_amount: 100, fee_currency: 'EUR', service_charge_pct: 5 }
+  const days = [{ id: 'd1', conference_id: 'conf-1', day_index: 1, date: '2027-03-11', theme: 'Own your why', focus: null, content: null, currents_track: null, key_message: null }]
+  const timeline = [{ id: 't1', conference_id: 'conf-1', track: 'agenda', title: 'Budget', starts_on: '2020-01-01', ends_on: '2020-01-10', owner_id: null, done: false, sort_order: 1 }]
+  const delegate = {
+    registration_id: 'r1', user_id: 'u1', name: 'Casey Example', email: 'casey@example.com', lc_name: 'AIESEC in Test City', delegate_role: 'Member',
+    phone: '+1 555 0100', dietary: 'Vegan', medical_notes: null, tshirt_size: 'M', emergency_contact_name: 'Pat Example',
+    emergency_contact_phone: '+1 555 0199', fee_amount: '105.00', fee_currency: 'EUR', fee_status: 'unpaid', status: 'registered', created_at: '2027-01-01T00:00:00Z',
+  }
+
+  test('every OC tab fits the screen', async ({ page }) => {
+    await setupAuthMocks(page, 'member', {
+      tables: { conferences: [base], conference_oc_roles: [ROLE], conference_days: days, conference_timeline_items: timeline, conference_sessions: [], conference_session_blocks: [] },
+      rpc: { is_conference_admin: false, is_conference_member: true, conference_role_key: 'finance', conference_people: [], conference_delegates: [delegate], conference_feedback_summary: [] },
+    })
+    await page.goto('/conferences/conf-1')
+    await expect(page.getByText('Own It')).toBeVisible({ timeout: 15000 })
+    await expectNoSidewaysScroll(page)
+    for (const tab of ['Timeline', 'Agenda', 'Sessions', 'Registration']) {
+      await page.getByRole('tab', { name: tab }).click()
+      await page.waitForTimeout(300)
+      await expectNoSidewaysScroll(page)
+    }
+  })
+
+  test('an LC member can read the conference and register', async ({ page }) => {
+    await setupAuthMocks(page, 'member', {
+      tables: { conferences: [base], conference_oc_roles: [], conference_members: [], conference_registrations: [] },
+      rpc: { my_oc_applications: [] },
+    })
+    await page.goto('/conferences')
+    await expect(page.getByRole('button', { name: /^Register/ })).toBeVisible({ timeout: 15000 })
+    await expectNoSidewaysScroll(page)
+    await page.getByRole('button', { name: /^Register/ }).click()
+    await expect(page.getByRole('dialog')).toBeVisible()
+    await expectNoSidewaysScroll(page)
   })
 })

@@ -1,4 +1,5 @@
 import { test, expect, Page } from '@playwright/test'
+import { PHONE, expectNoSidewaysScroll } from './helpers/layout'
 
 // Moderators sign in at /moderators with email and password (no EXPA) and
 // land on /moderation, with no LC, MC or EXPA connection needed.
@@ -148,5 +149,16 @@ test.describe('Moderator sign-in at /moderators', () => {
     await expect(page.getByText(/couldn't check moderator access: Could not find the function/)).toBeVisible()
     await expect(page.getByText("This account isn't a moderator.")).toHaveCount(0)
     await expect(page).toHaveURL(/\/moderators$/)
+  })
+})
+
+test.describe('Admin metrics on a phone', () => {
+  test.use({ viewport: PHONE })
+  test('the metrics fit the screen; wide tables scroll inside their box', async ({ page }) => {
+    await mockSupabase(page, true)
+    await page.goto('/moderators')
+    await signIn(page)
+    await expect(page.getByRole('region', { name: 'Targets' })).toContainText('Registered users52', { timeout: 15000 })
+    await expectNoSidewaysScroll(page)
   })
 })
