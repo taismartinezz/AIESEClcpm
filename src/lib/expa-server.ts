@@ -55,15 +55,43 @@ export function exchangeCode(code: string, origin: string): Promise<TokenRespons
 
 export const expiresAt = (t: TokenResponse) => new Date(Date.now() + (t.expires_in ?? 7200) * 1000).toISOString();
 
+/** Waits before each retry of a read from EXPA: brief hiccups (rate limits, a restarting server) pass. */
+export const RETRY_DELAYS_MS = [500, 1500];
+const RETRY_STATUSES = new Set([429, 500, 502, 503, 504]);
+
+/**
+ * fetch, retried after a short wait when EXPA is briefly unavailable (the
+ * statuses above, or the network dropping). A timeout isn't retried: the
+ * caller's time budget is already spent. Only for reads.
+ */
+export async function fetchWithRetry(url: string, init: () => RequestInit, delays: number[] = RETRY_DELAYS_MS): Promise<Response> {
+  for (let attempt = 0; ; attempt++) {
+    let res: Response | null = null;
+    try {
+      res = await fetch(url, init());
+    } catch (err) {
+      const timedOut = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
+      if (timedOut || attempt >= delays.length) throw err;
+    }
+    if (res && (!RETRY_STATUSES.has(res.status) || attempt >= delays.length)) return res;
+    await new Promise((r) => setTimeout(r, delays[attempt]));
+  }
+}
+
+/** Thrown when EXPA rejects the member's token: retrying won't help, reconnecting will. */
+export function expaAuthError(): Error {
+  return Object.assign(new Error("EXPA refused the connection. Connect EXPA again."), { expaAuth: true });
+}
+
 /** Run a GIS GraphQL query. Errors carry GIS's own message. */
 export async function gql<T>(token: string, query: string, variables: Record<string, unknown> = {}): Promise<T> {
-  const res = await fetch(GRAPHQL_URL, {
+  const res = await fetchWithRetry(GRAPHQL_URL, () => ({
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json", Authorization: token },
     body: JSON.stringify({ query, variables }),
     signal: AbortSignal.timeout(30_000),
-  });
-  if (res.status === 401 || res.status === 403) throw new Error("EXPA refused the connection. Connect EXPA again.");
+  }));
+  if (res.status === 401 || res.status === 403) throw expaAuthError();
   const j = await res.json().catch(() => null) as { data?: T; errors?: { message: string }[] } | null;
   if (!j) throw new Error(`EXPA answered ${res.status}`);
   if (j.errors?.length) throw new Error(`EXPA: ${j.errors.map((e) => e.message).join("; ")}`);

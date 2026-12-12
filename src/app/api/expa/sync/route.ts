@@ -44,7 +44,11 @@ export async function POST(request: Request) {
   let plan;
   try {
     plan = planSync(await fetchApplications(auth.token, conn.home_lc_id as string, since), conn.home_lc_id as string, allowedProducts);
-  } catch {
+  } catch (err) {
+    // A rejected token needs a reconnect, not a retry.
+    if ((err as { expaAuth?: boolean } | null)?.expaAuth) {
+      return Response.json({ error: "EXPA no longer accepts your connection. Connect EXPA again.", reconnect: true }, { status: 409 });
+    }
     return Response.json({ error: "Could not load applications from EXPA. Try again later." }, { status: 502 });
   }
 

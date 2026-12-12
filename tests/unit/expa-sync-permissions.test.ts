@@ -94,4 +94,16 @@ describe('EXPA sync server boundary', () => {
     expect(response.status).toBe(502);
     expect(await response.text()).not.toContain('Hidden Person');
   });
+
+  it('asks to reconnect when EXPA rejects the token, and says "try later" when EXPA is down', async () => {
+    mocks.fetch.mockRejectedValueOnce(Object.assign(new Error('EXPA refused the connection. Connect EXPA again.'), { expaAuth: true }));
+    const rejected = await POST(request());
+    expect(rejected.status).toBe(409);
+    expect(await rejected.json()).toMatchObject({ reconnect: true, error: expect.stringMatching(/Connect EXPA again/) });
+    mocks.fetch.mockRejectedValueOnce(new Error('EXPA answered 503'));
+    const down = await POST(request());
+    expect(down.status).toBe(502);
+    expect(await down.json()).toEqual({ error: 'Could not load applications from EXPA. Try again later.' });
+    expect(mocks.rpc).not.toHaveBeenCalled();
+  });
 });
