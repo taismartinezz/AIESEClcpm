@@ -10,16 +10,17 @@ import { Button, ErrorText, Field, Modal, Panel, inputStyle, selectStyle } from 
 import { applicationLabel, kindLabel, statusLabel, type ConferenceKind } from "@/lib/conferences";
 import { formatDay } from "@/lib/dates";
 import { askConfirm } from "@/components/ui/confirm";
+import { LcDelegatesPanel, MyRegistrationLine, RegisterForm, conferenceFee, type LcDelegate, type MyRegistration, type RegConf } from "@/components/conferences/LcRegistration";
 
-interface Conf { id: string; kind: ConferenceKind; name: string; edition_year: number; starts_on: string | null; ends_on: string | null; venue: string | null; status: string; registration_open?: boolean | null }
+interface Conf extends RegConf { kind: ConferenceKind; edition_year: number; starts_on: string | null; ends_on: string | null; venue: string | null }
 interface Role { id: string; conference_id: string; title: string; description: string | null; seats: number }
 interface MyApp { id: string; conference_id: string; conference_name: string; oc_role: string; second_role: string | null; status: string; created_at: string }
 interface LcApplicant { application_id: string; conference_name: string; member_name: string | null; oc_role: string; status: string }
 
 /**
  * Conferences in your LC: your MC's conferences, OC calls you can apply to,
- * your applications, the conferences you're on the OC of, and (for the LCP)
- * which of the LC's members applied.
+ * your applications, the conferences you're on the OC of, registration, and
+ * (for the LCP) which of the LC's members applied or registered.
  */
 export default function ConferencesPage() {
   const { projectId, userId, role } = useProject();
@@ -29,6 +30,9 @@ export default function ConferencesPage() {
   const [onOc, setOnOc] = useState<string[]>([]);
   const [lcApplicants, setLcApplicants] = useState<LcApplicant[]>([]);
   const [applying, setApplying] = useState<Conf | null>(null);
+  const [registrations, setRegistrations] = useState<MyRegistration[]>([]);
+  const [lcDelegates, setLcDelegates] = useState<LcDelegate[]>([]);
+  const [registering, setRegistering] = useState<Conf | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
   const reload = () => setVersion((v) => v + 1);
@@ -37,12 +41,14 @@ export default function ConferencesPage() {
     if (!isSupabaseConfigured || !userId) return;
     let cancelled = false;
     (async () => {
-      const [c, r, m, members, applicants] = await Promise.all([
-        supabase.from("conferences").select("id, kind, name, edition_year, starts_on, ends_on, venue, status, registration_open").order("starts_on", { ascending: true }),
+      const [c, r, m, members, applicants, regs, delegates] = await Promise.all([
+        supabase.from("conferences").select("id, kind, name, edition_year, starts_on, ends_on, venue, status, fee_amount, fee_currency, service_charge_pct, payment_deadline").order("starts_on", { ascending: true }),
         supabase.from("conference_oc_roles").select("id, conference_id, title, description, seats").order("sort_order"),
         supabase.rpc("my_oc_applications"),
         supabase.from("conference_members").select("conference_id").eq("user_id", userId),
         role === "president" && projectId ? supabase.rpc("lc_oc_applicants", { p_project_id: projectId }) : Promise.resolve({ data: [], error: null }),
+        supabase.from("conference_registrations").select("*").eq("user_id", userId),
+        role === "president" && projectId ? supabase.rpc("lc_conference_delegates", { p_project_id: projectId }) : Promise.resolve({ data: [], error: null }),
       ]);
       if (cancelled) return;
       // Before migration 20261211002: nothing to show, and no error.
@@ -52,6 +58,8 @@ export default function ConferencesPage() {
       setMine((Array.isArray(m.data) ? m.data : []) as MyApp[]);
       setOnOc(((members.data ?? []) as { conference_id: string }[]).map((x) => x.conference_id));
       setLcApplicants((Array.isArray(applicants.data) ? applicants.data : []) as LcApplicant[]);
+      setRegistrations((regs.data ?? []) as MyRegistration[]);
+      setLcDelegates((Array.isArray(delegates.data) ? delegates.data : []) as LcDelegate[]);
     })();
     return () => { cancelled = true; };
   }, [userId, projectId, role, version]);
@@ -65,6 +73,9 @@ export default function ConferencesPage() {
 
   const activeApp = (confId: string) => mine.find((a) => a.conference_id === confId && a.status !== "withdrawn");
   const myOcConfs = confs.filter((c) => onOc.includes(c.id));
+  const myRegistration = (confId: string) => registrations.find((x) => x.conference_id === confId) ?? null;
+  // The Summer LCP Conference is for LC presidents only.
+  const canRegister = (c: Conf) => c.status === "registration_open" && !!projectId && (c.kind !== "summer_lcp" || role === "president");
 
   return (
     <div className="flex flex-col h-full">
@@ -108,6 +119,13 @@ export default function ConferencesPage() {
                           <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 8, alignItems: "center" }}>
                             {c.status === "oc_open" && !app && !onOc.includes(c.id) && <Button onClick={() => setApplying(c)}>Apply for the OC</Button>}
                             {app && <span style={{ fontSize: 12 }}>Your OC application: <strong>{applicationLabel(app.status)}</strong></span>}
+                            {(() => {
+                              const reg = myRegistration(c.id);
+                              if (reg && reg.status !== "cancelled") return <MyRegistrationLine conference={c} registration={reg} onEdit={() => setRegistering(c)} onChanged={reload} />;
+                              if (canRegister(c)) return <Button onClick={() => setRegistering(c)}>{reg ? "Register again" : "Register"}{conferenceFee(c) ? ` · ${conferenceFee(c)}` : ""}</Button>;
+                              if (c.status === "registration_open" && c.kind === "summer_lcp") return <span style={{ fontSize: 12, color: "var(--color-secondary)" }}>Registration is for LC presidents.</span>;
+                              return null;
+                            })()}
                             <Link href={`/conferences/${c.id}`} style={{ fontSize: 13, color: "var(--color-navy)" }}>Details</Link>
                           </div>
                         </li>
@@ -138,6 +156,8 @@ export default function ConferencesPage() {
               </Panel>
             )}
 
+            {role === "president" && lcDelegates.length > 0 && <LcDelegatesPanel rows={lcDelegates} onChanged={reload} />}
+
             {role === "president" && lcApplicants.length > 0 && (
               <Panel title="Your LC's OC applicants">
                 <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
@@ -159,6 +179,10 @@ export default function ConferencesPage() {
         )}
         </div>
       </div>
+      {registering && projectId && (
+        <RegisterForm conference={registering} projectId={projectId} existing={myRegistration(registering.id)} isPresident={role === "president"}
+          onClose={() => setRegistering(null)} onDone={() => { setRegistering(null); reload(); }} />
+      )}
       {applying && (
         <ApplyForm conference={applying} roles={roles.filter((r) => r.conference_id === applying.id)} projectId={projectId}
           onClose={() => setApplying(null)} onDone={() => { setApplying(null); reload(); }} />

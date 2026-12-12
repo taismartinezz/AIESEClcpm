@@ -319,3 +319,117 @@ describe("agenda: sessions and outlines", () => {
     expect((await db.query("select count(*)::int as n from conference_sessions where id = $1", [other])).rows[0]).toEqual({ n: 0 });
   });
 });
+
+describe("registration, fees and feedback", () => {
+  let conf: string;
+  const reg: Record<string, string> = {};
+  const register = (who: string, project: string, role = "Member", conference = conf) =>
+    commit<{ id: string }>(who, "select register_for_conference($1, $2, $3, '+1 555 0100', 'Vegetarian', 'Asthma inhaler', 'M', 'Pat Example', '+1 555 0199') as id", [conference, project, role]);
+
+  beforeAll(async () => {
+    conf = await newConference("max", "planning");
+    await commit("max", "update conferences set fee_amount = 100, service_charge_pct = 5 where id = $1", [conf]);
+    // Fia (Finance) and Dex (Delegate Experience) are South members on the OC; Ben is on the OC (logistics).
+    for (const n of ["fia", "dex"]) { u[n] = await createUser(db, n); await addMember(db, south, u[n]); }
+    for (const [who, key] of [["ben", "logistics"], ["fia", "finance"], ["dex", "delegate_experience"]] as const) {
+      const app = (await commit<{ id: string }>(who, "select apply_to_oc($1, $2) as id", [conf, await roleId(conf, key)]).catch(async () => {
+        await commit("max", "update conferences set status = 'oc_open' where id = $1", [conf]);
+        return commit<{ id: string }>(who, "select apply_to_oc($1, $2) as id", [conf, await roleId(conf, key)]);
+      }))[0].id;
+      await commit("max", "select decide_oc_application($1, 'accepted')", [app]);
+    }
+  });
+
+  it("only members of a linked LC register, through their own LC, while registration is open", async () => {
+    expect(await refused(async () => register("ana", north.id))).toBe(true);                  // not open yet
+    await commit("max", "update conferences set status = 'registration_open' where id = $1", [conf]);
+    expect(await refused(async () => register("ana", south.id))).toBe(true);                  // not her LC
+    for (const [who, lc] of [["pia", north.id], ["lia", lisbon.id], ["owen", north.id]] as const) {
+      expect(await refused(async () => register(who, lc)), who).toBe(true);
+    }
+    reg.ana = (await register("ana", north.id))[0].id;
+    reg.nora = (await register("nora", north.id, "LCP"))[0].id;
+    reg.sol = (await register("sol", south.id))[0].id;
+    expect((await db.query("select fee_amount::text, fee_currency, fee_status, status from conference_registrations where id = $1", [reg.ana])).rows[0])
+      .toEqual({ fee_amount: "105.00", fee_currency: "EUR", fee_status: "unpaid", status: "registered" });
+  });
+
+  it("the Summer LCP Conference takes LC presidents only", async () => {
+    const summer = await newConference("max", "registration_open", "summer_lcp");
+    expect(await refused(async () => register("ana", north.id, "Member", summer))).toBe(true);
+    expect(await register("nora", north.id, "LCP", summer)).toHaveLength(1);
+  });
+
+  it("a delegate sees only their own registration and can't change the fee or status directly", async () => {
+    expect((await q<{ id: string }>("ana", "select id from conference_registrations where conference_id = $1", [conf])).map((r) => r.id)).toEqual([reg.ana]);
+    expect(await refused(async () => q("ana", "update conference_registrations set fee_status = 'paid' where id = $1", [reg.ana]))).toBe(true);
+    expect(await refused(async () => q("ana", "insert into conference_registrations (conference_id, user_id, project_id, delegate_role) values ($1, $2, $3, 'Member')", [conf, u.ana, north.id]))).toBe(true);
+    expect(await refused(async () => q("ana", "select set_registration_status($1, 'confirmed', 'paid')", [reg.ana]))).toBe(true);
+  });
+
+  it("admins, Finance and Delegate Experience see everything; the rest of the OC only names, LCs and dietary needs", async () => {
+    for (const who of ["max", "mia", "fia", "dex"]) {
+      expect(await q(who, "select count(*)::int as n from conference_registrations where conference_id = $1", [conf]), who).toEqual([{ n: 3 }]);
+      const rows = await q<{ name: string; medical_notes: string; email: string }>(who, "select name, medical_notes, email from conference_delegates($1)", [conf]);
+      expect(rows, who).toHaveLength(3);
+      expect(rows.every((r) => r.medical_notes === "Asthma inhaler" && r.email), who).toBe(true);
+    }
+    expect(await q("ben", "select count(*)::int as n from conference_registrations where conference_id = $1", [conf])).toEqual([{ n: 0 }]);
+    expect(await q("ben", "select * from conference_delegates($1)", [conf])).toEqual([]);
+    const catering = await q<Record<string, unknown>>("ben", "select * from conference_catering($1)", [conf]);
+    expect(catering).toHaveLength(3);
+    expect(Object.keys(catering[0]).sort()).toEqual(["delegate_role", "dietary", "lc_name", "name"]);
+    for (const who of ["ana", "nora", "pia", "owen"]) {
+      expect(await q(who, "select * from conference_catering($1)", [conf]), who).toEqual([]);
+      expect(await q(who, "select * from conference_delegates($1)", [conf]), who).toEqual([]);
+    }
+    expect(await q("pia", "select count(*)::int as n from conference_registrations where conference_id = $1", [conf])).toEqual([{ n: 0 }]);
+  });
+
+  it("an LCP sees their own LC's delegates with fee status, and covers their fees", async () => {
+    const north_ = await q<{ name: string; fee_status: string; conference_id: string }>("nora", "select name, fee_status, conference_id from lc_conference_delegates($1) where conference_id = $2", [north.id, conf]);
+    expect(north_.map((r) => r.name).sort()).toEqual(["ana", "nora"]);
+    expect(await q("sam", "select * from lc_conference_delegates($1)", [north.id])).toEqual([]);
+    expect(await q("ana", "select * from lc_conference_delegates($1)", [north.id])).toEqual([]);
+    expect(await refused(async () => q("sam", "select cover_registration_fee($1)", [reg.ana]))).toBe(true);
+    expect(await refused(async () => q("max", "select cover_registration_fee($1)", [reg.ana]))).toBe(true);
+    await commit("nora", "select cover_registration_fee($1)", [reg.ana]);
+    expect((await db.query("select fee_status from conference_registrations where id = $1", [reg.ana])).rows[0]).toEqual({ fee_status: "covered_lc" });
+  });
+
+  it("Finance records payments; the plain OC and delegates can't", async () => {
+    expect(await refused(async () => q("ben", "select set_registration_status($1, null, 'paid')", [reg.sol]))).toBe(true);
+    await commit("fia", "select set_registration_status($1, 'confirmed', 'paid')", [reg.sol]);
+    expect((await db.query("select status, fee_status from conference_registrations where id = $1", [reg.sol])).rows[0]).toEqual({ status: "confirmed", fee_status: "paid" });
+    expect(await refused(async () => q("sam", "select cover_registration_fee($1)", [reg.sol]))).toBe(true);   // already paid
+  });
+
+  it("cancelling and registering again starts over with a fresh fee", async () => {
+    await commit("max", "update conferences set fee_amount = 200 where id = $1", [conf]);
+    await commit("sol", "select cancel_my_registration($1)", [conf]);
+    expect(await refused(async () => q("sol", "select cancel_my_registration($1)", [conf]))).toBe(true);
+    await register("sol", south.id);
+    expect((await db.query("select status, fee_amount::text from conference_registrations where id = $1", [reg.sol])).rows[0]).toEqual({ status: "registered", fee_amount: "210.00" });
+    // Updating details keeps the fee.
+    await commit("max", "update conferences set fee_amount = 300 where id = $1", [conf]);
+    await register("sol", south.id, "Elect");
+    expect((await db.query("select delegate_role, fee_amount::text from conference_registrations where id = $1", [reg.sol])).rows[0]).toEqual({ delegate_role: "Elect", fee_amount: "210.00" });
+  });
+
+  it("feedback: delegates and the team, once live, one per day; the team sees anonymous totals", async () => {
+    const day1 = (await db.query<{ id: string }>("select id from conference_days where conference_id = $1 and day_index = 1", [conf])).rows[0].id;
+    expect(await refused(async () => q("ana", "select submit_conference_feedback($1, 5, 'Great')", [day1]))).toBe(true);   // not live yet
+    await commit("max", "update conferences set status = 'live' where id = $1", [conf]);
+    await commit("ana", "select submit_conference_feedback($1, 5, 'Great')", [day1]);
+    await commit("ana", "select submit_conference_feedback($1, 4, 'Great, long')", [day1]);       // replaces
+    await commit("ben", "select submit_conference_feedback($1, 2)", [day1]);
+    for (const who of ["owen", "sam", "pia"]) expect(await refused(async () => q(who, "select submit_conference_feedback($1, 1)", [day1])), who).toBe(true);
+    expect(await q("ana", "select rating from conference_feedback where day_id = $1", [day1])).toEqual([{ rating: 4 }]);
+    expect(await q("max", "select count(*)::int as n from conference_feedback where day_id = $1", [day1])).toEqual([{ n: 0 }]);   // no raw rows
+    const summary = async (who: string) => (await q<{ day_index: number; responses: number; average_rating: string; comments: string[] | null }>(
+      who, "select day_index, responses, average_rating::text, comments from conference_feedback_summary($1)", [conf])).find((r) => r.day_index === 1);
+    expect(await summary("max")).toEqual({ day_index: 1, responses: 2, average_rating: "3.00", comments: ["Great, long"] });
+    expect(await summary("ben")).toEqual({ day_index: 1, responses: 2, average_rating: "3.00", comments: null });
+    expect(await summary("ana")).toBeUndefined();
+  });
+});

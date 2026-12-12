@@ -14,8 +14,9 @@ import OcTab from "@/components/conferences/OcTab";
 import TimelineTab from "@/components/conferences/TimelineTab";
 import AgendaTab from "@/components/conferences/AgendaTab";
 import SessionsTab from "@/components/conferences/SessionsTab";
+import RegistrationTab from "@/components/conferences/RegistrationTab";
 
-type Tab = "overview" | "oc" | "timeline" | "agenda" | "sessions";
+type Tab = "overview" | "oc" | "timeline" | "agenda" | "sessions" | "registration";
 
 export default function ConferencePage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
@@ -34,6 +35,7 @@ export default function ConferencePage({ params }: { params: Promise<{ id: strin
       { id: "timeline" as const, label: "Timeline" },
       { id: "agenda" as const, label: "Agenda" },
       { id: "sessions" as const, label: "Sessions" },
+      { id: "registration" as const, label: "Registration" },
     ] : []),
   ];
 
@@ -62,6 +64,7 @@ export default function ConferencePage({ params }: { params: Promise<{ id: strin
               {tab === "timeline" && (access.admin || access.member) && <TimelineTab state={state} />}
               {tab === "agenda" && (access.admin || access.member) && <AgendaTab state={state} />}
               {tab === "sessions" && (access.admin || access.member) && <SessionsTab state={state} />}
+              {tab === "registration" && (access.admin || access.member) && <RegistrationTab state={state} onChanged={reload} />}
             </div>
             {!access.admin && !access.member && (
               <p style={{ fontSize: 12, color: "var(--color-secondary)", marginTop: 16 }}>

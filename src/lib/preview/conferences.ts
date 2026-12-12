@@ -39,13 +39,13 @@ export function buildPreviewConferences(now: Date, lc: string, me: string): Tabl
   const mc_members = [{ mc_id: PREVIEW_MC_ID, user_id: me, role: "member", joined_at: iso }];
   const conferences = [{
     id: conf, mc_id: PREVIEW_MC_ID, kind: "wn_co", name: "WNCo 2027", edition_year: 2027, starts_on: start, ends_on: plus(start, 3),
-    venue: "Lakeside Conference Hotel (fictional)", project_id: lc, status: "oc_open", created_by: me, created_at: iso, updated_at: iso,
+    venue: "Lakeside Conference Hotel (fictional)", project_id: lc, status: "registration_open", created_by: me, created_at: iso, updated_at: iso,
     main_message: "Own It",
     audience_insight: "Elects arrive full of ideas and unsure of their role; currents are tired and need to pass the torch well.",
     objective_operational: "Every LC leaves with a signed term plan and a handover date.",
     objective_educational: "Elects can explain the OD model and set goals for their term.",
     objective_cultural: "Elects and currents leave as one national team.",
-    fee_amount: 120, fee_currency: "EUR", service_charge_pct: 5, payment_deadline: plus(start, -14), registration_open: true,
+    fee_amount: 120, fee_currency: "EUR", service_charge_pct: 5, payment_deadline: plus(start, -14),
   }];
   const conference_oc_roles = ocRolesFor(conf, (i) => cid(42, i + 1));
   const roleId = (key: string) => conference_oc_roles.find((r) => r.key === key)!.id as string;
@@ -119,8 +119,27 @@ export function buildPreviewConferences(now: Date, lc: string, me: string): Tabl
     { id: cid(48, 3), session_id: cid(47, 1), starts_at: "09:35", ends_at: "09:50", topic: "The three days", method: "Slides", notes: null, sort_order: 2, created_at: iso },
     { id: cid(48, 4), session_id: cid(47, 1), starts_at: "09:50", ends_at: "10:00", topic: "Compulsory buffer", method: null, notes: null, sort_order: 3, created_at: iso },
   ];
+  // Fictional delegates (example.com addresses). Three come from the demo LC, so its LCP sees them.
+  const otherLc = "Sample LC North (sample data)";
+  const delegate = (n: number, name: string, fromDemoLc: boolean, role: string, dietary: string | null, fee_status: string, status = "registered") => ({
+    id: cid(49, n), conference_id: conf, user_id: cid(50, n), project_id: fromDemoLc ? lc : cid(51, 1), delegate_role: role,
+    phone: `+1 555 01${String(n).padStart(2, "0")}`, dietary, medical_notes: n === 3 ? "Carries an inhaler" : null, tshirt_size: ["S", "M", "L"][n % 3],
+    emergency_contact_name: "Sample Contact", emergency_contact_phone: "+1 555 0199", fee_amount: 126, fee_currency: "EUR", fee_status, status,
+    created_at: iso, updated_at: iso,
+    // Preview-only display fields (the database joins these in).
+    name, email: `${name.split(" ")[0].toLowerCase()}@example.com`, lc_name: fromDemoLc ? "Demo LC (sample data)" : otherLc,
+  });
+  const conference_registrations = [
+    delegate(1, "Avery Lindqvist-Moreau", true, "LCP", "Vegetarian", "covered_lc", "confirmed"),
+    delegate(2, "Bastian Oyelaran", true, "Elect", null, "unpaid"),
+    delegate(3, "Cleo Varga-Hollis", true, "LCVP", "vegan", "paid", "confirmed"),
+    delegate(4, "Dario Fennimore", false, "LCP", "Halal", "paid", "confirmed"),
+    delegate(5, "Esme Kowalczyk-Reid", false, "Elect", "Vegan", "unpaid"),
+    delegate(6, "Finn Aldana", false, "Current", "No", "scholarship", "confirmed"),
+    delegate(7, "Gaia Thorvaldsen", false, "Member", "Gluten free", "unpaid", "waitlist"),
+  ];
   return {
     mcs, mc_members, conferences, conference_oc_roles, conference_members, conference_oc_applications, conference_days, conference_timeline_items,
-    conference_sessions, conference_session_blocks,
+    conference_sessions, conference_session_blocks, conference_registrations, conference_feedback: [],
   } as Tables;
 }

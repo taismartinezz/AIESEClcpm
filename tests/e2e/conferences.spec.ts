@@ -204,3 +204,62 @@ test.describe('Conferences: agenda and session outlines', () => {
     await expect(page.getByRole('button', { name: 'Add block' })).toHaveCount(0)
   })
 })
+
+test.describe('Conferences: registration privacy', () => {
+  const base = { ...CONF, status: 'registration_open', fee_amount: 100, fee_currency: 'EUR', service_charge_pct: 5 }
+  const delegate = {
+    registration_id: 'r1', user_id: 'u1', name: 'Casey Example', email: 'casey@example.com', lc_name: 'AIESEC in Test City', delegate_role: 'Member',
+    phone: '+1 555 0100', dietary: 'Vegan', medical_notes: 'Private medical note', tshirt_size: 'M', emergency_contact_name: 'Pat Example',
+    emergency_contact_phone: '+1 555 0199', fee_amount: '105.00', fee_currency: 'EUR', fee_status: 'unpaid', status: 'registered', created_at: '2027-01-01T00:00:00Z',
+  }
+
+  test('Finance sees every detail and records a payment', async ({ page }) => {
+    await setupAuthMocks(page, 'member', {
+      tables: { conferences: [base], conference_oc_roles: [ROLE] },
+      rpc: { is_conference_admin: false, is_conference_member: true, conference_role_key: 'finance', conference_people: [], conference_delegates: [delegate], conference_feedback_summary: [], set_registration_status: null },
+    })
+    await recordWrites(page)
+    await page.goto('/conferences/conf-1')
+    await page.getByRole('tab', { name: 'Registration' }).click({ timeout: 15000 })
+    await expect(page.getByText('Medical: Private medical note')).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Fee', exact: true })).toHaveCount(0)              // settings are the MC's
+    await page.getByLabel('Fee status for Casey Example').selectOption('paid')
+    await expect.poll(() => rpcBody(page, 'set_registration_status')).toContain('"p_fee_status":"paid"')
+  })
+
+  test('the rest of the OC gets names, LCs and dietary needs only', async ({ page }) => {
+    await setupAuthMocks(page, 'member', {
+      tables: { conferences: [base], conference_oc_roles: [ROLE] },
+      rpc: { is_conference_admin: false, is_conference_member: true, conference_role_key: 'logistics', conference_people: [],
+        conference_catering: [{ name: 'Casey Example', lc_name: 'AIESEC in Test City', delegate_role: 'Member', dietary: 'Vegan' }],
+        conference_delegates: [delegate], conference_feedback_summary: [] },
+    })
+    await recordWrites(page)
+    await page.goto('/conferences/conf-1')
+    await page.getByRole('tab', { name: 'Registration' }).click({ timeout: 15000 })
+    await expect(page.getByRole('cell', { name: 'Casey Example' })).toBeVisible()
+    await expect(page.getByText(/Private medical note|casey@example.com|\+1 555/)).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Export CSV' })).toHaveCount(0)
+    expect(await page.evaluate(() => (window as unknown as { __writes: { url: string }[] }).__writes.some((w) => w.url.includes('/rpc/conference_delegates')))).toBe(false)
+  })
+
+  test('a member registers through their LC, and the Summer LCP Conference is for presidents', async ({ page }) => {
+    await setupAuthMocks(page, 'member', {
+      tables: { conferences: [base, { ...base, id: 'conf-2', kind: 'summer_lcp', name: 'Summer LCP 2027' }], conference_oc_roles: [], conference_members: [], conference_registrations: [] },
+      rpc: { my_oc_applications: [], register_for_conference: 'r1' },
+    })
+    await recordWrites(page)
+    await page.goto('/conferences')
+    await expect(page.getByText('Registration is for LC presidents.')).toBeVisible({ timeout: 15000 })
+    await page.getByRole('button', { name: /^Register/ }).click()
+    await expect(page.getByRole('dialog')).toContainText(/105[.,]00/)
+    await expect(page.getByRole('dialog')).toContainText('never asks for card details')
+    await page.getByLabel('Dietary needs').fill('Vegan')
+    await page.getByLabel('Emergency contact').fill('Pat Example')
+    await page.getByLabel('Their phone').fill('+1 555 0199')
+    await page.getByRole('dialog').getByRole('button', { name: 'Register' }).click()
+    const body = await (async () => { await expect.poll(() => rpcBody(page, 'register_for_conference')).toContain('conf-1'); return rpcBody(page, 'register_for_conference') })()
+    expect(body).toContain('"p_project_id":"project-abc"')
+    expect(body).toContain('"p_dietary":"Vegan"')
+  })
+})

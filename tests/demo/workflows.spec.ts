@@ -158,3 +158,25 @@ test('the demo agenda lays out parallel sessions, tracks prep and opens an outli
   await expect(page.getByLabel('Outline')).toBeChecked()
   if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/session.png`, fullPage: true })
 })
+
+test('the demo registration: team totals and CSV, registering from the LC, and covering a fee', async ({ page }) => {
+  await page.goto('/conferences/41000000-0000-4000-8000-000000000001')
+  await page.getByRole('tab', { name: 'Registration' }).click()
+  await expect(page.getByText('Delegates pay')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Delegates (7)' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Export CSV' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Daily feedback' })).toBeVisible()
+  if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/registration.png`, fullPage: true })
+
+  await page.goto('/conferences')
+  await page.getByRole('button', { name: /^Register/ }).click()
+  await page.getByLabel('Emergency contact').fill('Sample Contact')
+  await page.getByLabel('Their phone').fill('+1 555 0100')
+  await page.getByRole('dialog').getByRole('button', { name: 'Register' }).click()
+  await expect(page.getByText(/^Registered as/)).toBeVisible()
+
+  const row = page.getByRole('row', { name: /Bastian Oyelaran/ })
+  await row.getByRole('button', { name: 'Cover with LC funds' }).click()
+  await page.getByRole('button', { name: 'Cover fee' }).click()
+  await expect(row).toContainText('Covered by LC')
+})

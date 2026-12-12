@@ -322,6 +322,74 @@ function rpc(name: string, args: Row): Response {
       return json(id);
     }
     case "can_plan_conference": case "can_manage_agenda": case "can_edit_session": return json(true);
+    case "can_see_registrations": return json(true);
+    case "conference_delegates": return json(t.conference_registrations.filter((r) => r.conference_id === args.p_conference_id).map((r) => ({
+      registration_id: r.id, user_id: r.user_id, name: r.name, email: r.email, lc_name: r.lc_name, delegate_role: r.delegate_role, phone: r.phone,
+      dietary: r.dietary, medical_notes: r.medical_notes, tshirt_size: r.tshirt_size, emergency_contact_name: r.emergency_contact_name,
+      emergency_contact_phone: r.emergency_contact_phone, fee_amount: r.fee_amount, fee_currency: r.fee_currency, fee_status: r.fee_status, status: r.status, created_at: r.created_at,
+    })));
+    case "conference_catering": return json(t.conference_registrations.filter((r) => r.conference_id === args.p_conference_id && r.status !== "cancelled")
+      .map((r) => ({ name: r.name, lc_name: r.lc_name, delegate_role: r.delegate_role, dietary: r.dietary })));
+    case "lc_conference_delegates": return json(t.conference_registrations.filter((r) => r.project_id === args.p_project_id).map((r) => ({
+      registration_id: r.id, conference_id: r.conference_id, conference_name: t.conferences.find((c) => c.id === r.conference_id)?.name,
+      name: r.name, delegate_role: r.delegate_role, fee_amount: r.fee_amount, fee_currency: r.fee_currency, fee_status: r.fee_status, status: r.status,
+    })));
+    case "conference_feedback_summary": return json(t.conference_days.filter((d) => d.conference_id === args.p_conference_id)
+      .sort((a, b) => Number(a.day_index) - Number(b.day_index)).map((d) => {
+        const answers = t.conference_feedback.filter((f) => f.day_id === d.id);
+        const avg = answers.length ? answers.reduce((n, f) => n + Number(f.rating), 0) / answers.length : null;
+        return { day_id: d.id, day_index: d.day_index, responses: answers.length, average_rating: avg == null ? null : Math.round(avg * 100) / 100,
+          comments: answers.map((f) => f.comment).filter(Boolean) };
+      }));
+    case "register_for_conference": {
+      const conf = t.conferences.find((c) => c.id === args.p_conference_id);
+      if (!conf || conf.status !== "registration_open") return pgError("Registration is closed");
+      const fields = { project_id: args.p_project_id, delegate_role: args.p_delegate_role, phone: args.p_phone || null, dietary: args.p_dietary || null,
+        medical_notes: args.p_medical_notes || null, tshirt_size: args.p_tshirt_size || null, emergency_contact_name: args.p_emergency_contact_name || null,
+        emergency_contact_phone: args.p_emergency_contact_phone || null, updated_at: new Date().toISOString() };
+      const fee = conf.fee_amount == null ? null : Math.round(Number(conf.fee_amount) * (1 + Number(conf.service_charge_pct ?? 0) / 100) * 100) / 100;
+      const existing = t.conference_registrations.find((r) => r.conference_id === conf.id && r.user_id === me);
+      if (existing) {
+        if (existing.status === "cancelled") Object.assign(existing, { status: "registered", fee_amount: fee, fee_status: "unpaid" });
+        Object.assign(existing, fields);
+        return json(existing.id);
+      }
+      const id = crypto.randomUUID();
+      const profile = t.user_profiles.find((p) => p.id === me);
+      t.conference_registrations.push({ id, conference_id: conf.id, user_id: me, ...fields, fee_amount: fee, fee_currency: conf.fee_currency, fee_status: "unpaid",
+        status: "registered", created_at: new Date().toISOString(), name: profile?.name, email: PREVIEW_EMAIL, lc_name: t.projects.find((p) => p.id === args.p_project_id)?.name });
+      return json(id);
+    }
+    case "cancel_my_registration": {
+      const r = t.conference_registrations.find((x) => x.conference_id === args.p_conference_id && x.user_id === me && x.status !== "cancelled");
+      if (!r) return pgError("You have no registration to cancel");
+      r.status = "cancelled";
+      return json(null);
+    }
+    case "set_registration_status": {
+      const r = t.conference_registrations.find((x) => x.id === args.p_registration_id);
+      if (!r) return pgError("Not found");
+      if (args.p_status) r.status = args.p_status;
+      if (args.p_fee_status) r.fee_status = args.p_fee_status;
+      return json(null);
+    }
+    case "cover_registration_fee": {
+      const r = t.conference_registrations.find((x) => x.id === args.p_registration_id);
+      if (!r || r.project_id !== PREVIEW_LC_ID) return pgError("Only the delegate's LCP can cover their fee");
+      if (r.fee_status === "paid") return pgError("This fee is already paid");
+      r.fee_status = "covered_lc";
+      return json(null);
+    }
+    case "submit_conference_feedback": {
+      const day = t.conference_days.find((d) => d.id === args.p_day_id);
+      if (!day) return pgError("Only delegates and the team give feedback");
+      const status = t.conferences.find((c) => c.id === day.conference_id)?.status;
+      if (status !== "live" && status !== "done") return pgError("Feedback opens when the conference is live");
+      const existing = t.conference_feedback.find((f) => f.day_id === day.id && f.user_id === me);
+      if (existing) Object.assign(existing, { rating: args.p_rating, comment: args.p_comment || null });
+      else t.conference_feedback.push({ id: crypto.randomUUID(), conference_id: day.conference_id, day_id: day.id, user_id: me, rating: args.p_rating, comment: args.p_comment || null, created_at: new Date().toISOString() });
+      return json(null);
+    }
     case "seed_conference_plan": return json(0);
     case "apply_to_oc": {
       const id = crypto.randomUUID();

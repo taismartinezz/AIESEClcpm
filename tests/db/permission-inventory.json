@@ -8,9 +8,11 @@
     "chat_read_state",
     "checkins",
     "conference_days",
+    "conference_feedback",
     "conference_members",
     "conference_oc_applications",
     "conference_oc_roles",
+    "conference_registrations",
     "conference_session_blocks",
     "conference_sessions",
     "conference_timeline_items",
@@ -538,6 +540,12 @@
       "kind": "read"
     },
     {
+      "name": "can_see_registrations",
+      "args": "p_conference_id uuid",
+      "result": "boolean",
+      "kind": "read"
+    },
+    {
       "name": "can_use_outreach",
       "args": "p_project_id uuid, p_department_id uuid",
       "result": "boolean",
@@ -568,6 +576,12 @@
       "kind": "mutation"
     },
     {
+      "name": "cancel_my_registration",
+      "args": "p_conference_id uuid",
+      "result": "void",
+      "kind": "mutation"
+    },
+    {
       "name": "checkin_period_start",
       "args": "p_project_id uuid, p_at timestamp with time zone",
       "result": "date",
@@ -592,6 +606,24 @@
       "kind": "read"
     },
     {
+      "name": "conference_catering",
+      "args": "p_conference_id uuid",
+      "result": "TABLE(name text, lc_name text, delegate_role text, dietary text)",
+      "kind": "read"
+    },
+    {
+      "name": "conference_delegates",
+      "args": "p_conference_id uuid",
+      "result": "TABLE(registration_id uuid, user_id uuid, name text, email text, lc_name text, delegate_role text, phone text, dietary text, medical_notes text, tshirt_size text, emergency_contact_name text, emergency_contact_phone text, fee_amount numeric, fee_currency text, fee_status text, status text, created_at timestamp with time zone)",
+      "kind": "read"
+    },
+    {
+      "name": "conference_feedback_summary",
+      "args": "p_conference_id uuid",
+      "result": "TABLE(day_id uuid, day_index integer, responses integer, average_rating numeric, comments text[])",
+      "kind": "read"
+    },
+    {
       "name": "conference_people",
       "args": "p_conference_id uuid",
       "result": "TABLE(user_id uuid, name text, avatar_initials text, avatar_color text, role text, oc_role_id uuid, oc_role text, lc_name text)",
@@ -602,6 +634,12 @@
       "args": "p_conference_id uuid",
       "result": "text",
       "kind": "read"
+    },
+    {
+      "name": "cover_registration_fee",
+      "args": "p_registration_id uuid",
+      "result": "void",
+      "kind": "mutation"
     },
     {
       "name": "create_conference",
@@ -874,6 +912,12 @@
       "kind": "read"
     },
     {
+      "name": "lc_conference_delegates",
+      "args": "p_project_id uuid",
+      "result": "TABLE(registration_id uuid, conference_id uuid, conference_name text, name text, delegate_role text, fee_amount numeric, fee_currency text, fee_status text, status text)",
+      "kind": "read"
+    },
+    {
       "name": "lc_finance_keeper",
       "args": "p_project_id uuid",
       "result": "TABLE(has_keeper boolean, reviewed_on date)",
@@ -1054,6 +1098,12 @@
       "kind": "read"
     },
     {
+      "name": "register_for_conference",
+      "args": "p_conference_id uuid, p_project_id uuid, p_delegate_role text, p_phone text, p_dietary text, p_medical_notes text, p_tshirt_size text, p_emergency_contact_name text, p_emergency_contact_phone text",
+      "result": "uuid",
+      "kind": "mutation"
+    },
+    {
       "name": "review_expense_claim",
       "args": "p_claim_id uuid, p_status text, p_reason text",
       "result": "expense_claims",
@@ -1126,8 +1176,20 @@
       "kind": "mutation"
     },
     {
+      "name": "set_registration_status",
+      "args": "p_registration_id uuid, p_status text, p_fee_status text",
+      "result": "void",
+      "kind": "mutation"
+    },
+    {
       "name": "set_university_account",
       "args": "p_project_id uuid, p_on boolean",
+      "result": "void",
+      "kind": "mutation"
+    },
+    {
+      "name": "submit_conference_feedback",
+      "args": "p_day_id uuid, p_rating integer, p_comment text",
       "result": "void",
       "kind": "mutation"
     },

@@ -6,7 +6,7 @@ import { CalendarDays } from "lucide-react";
 import { supabase, isSupabaseConfigured } from "@/lib/supabase";
 import { statusLabel } from "@/lib/conferences";
 
-interface Conf { id: string; name: string; status: string; registration_open: boolean | null }
+interface Conf { id: string; name: string; status: string }
 
 /**
  * Conferences worth a look: open OC calls and registration from your MC, and
@@ -22,7 +22,7 @@ export default function ConferencesCard({ userId }: { userId: string | null }) {
     let cancelled = false;
     (async () => {
       const [confs, members] = await Promise.all([
-        supabase.from("conferences").select("id, name, status, registration_open").in("status", ["oc_open", "planning", "registration_open", "live"]),
+        supabase.from("conferences").select("id, name, status").in("status", ["oc_open", "planning", "registration_open", "live"]),
         supabase.from("conference_members").select("conference_id").eq("user_id", userId),
       ]);
       if (cancelled || confs.error) return;

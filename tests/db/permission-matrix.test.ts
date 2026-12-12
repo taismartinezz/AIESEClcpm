@@ -105,6 +105,15 @@ beforeAll(async () => {
        select $1, id, 'Matrix session', '09:00', '10:00', $2 from conference_days where conference_id = $1 and day_index = 1 returning id`, [conf, applicant])).rows[0].id);
     await asUserCommit(db, applicant, () => db.query(
       "insert into conference_session_blocks (session_id, starts_at, ends_at, topic) values ($1, '09:00', '09:50', 'Content'), ($1, '09:50', '10:00', 'Compulsory buffer')", [session]));
+    // Another member of the LC registers as a delegate and rates day 1.
+    const site = sites.find(s => s.mc === mc)!;
+    const delegate = site.people[4].id!;
+    await db.query("update conferences set status = 'registration_open', fee_amount = 100 where id = $1", [conf]);
+    await asUserCommit(db, delegate, () => db.query(
+      "select register_for_conference($1, $2, 'Member', '+1 555 0100', 'Vegan', 'Private medical note')", [conf, site.lc.id]));
+    await db.query("update conferences set status = 'live' where id = $1", [conf]);
+    await asUserCommit(db, delegate, () => db.query(
+      "select submit_conference_feedback(id, 4, 'Private comment') from conference_days where conference_id = $1 and day_index = 1", [conf]));
   }
   actors.push({ id: await createUser(db, 'matrix-outsider'), role: 'outsider' }, { id: null, role: 'signed-out' });
   // Server-only token tables contain one distinct fake connection per user;
@@ -159,6 +168,8 @@ function expected(table: string, row: Row, a: Actor): boolean {
     case 'conference_days': return confVisible(conferenceOf(row), a);
     case 'conference_timeline_items': return confAdmin(conferenceOf(row), a) || confMember(row.conference_id, a);
     case 'conference_sessions': return confAdmin(conferenceOf(row), a) || confMember(row.conference_id, a);
+    case 'conference_registrations': return row.user_id === a.id || confAdmin(conferenceOf(row), a);
+    case 'conference_feedback': return row.user_id === a.id;
     case 'conference_session_blocks': {
       const session = seeded.get('conference_sessions')!.find(x => x.id === row.session_id)!;
       return confAdmin(conferenceOf(session), a) || confMember(session.conference_id, a);
@@ -317,6 +328,11 @@ const readCases = {
   lc_mc_name: 'select lc_mc_name($1) as value',
   lc_national: 'select * from lc_national($1)',
   lc_oc_applicants: 'select * from lc_oc_applicants($1)',
+  lc_conference_delegates: 'select * from lc_conference_delegates($1)',
+  can_see_registrations: 'select can_see_registrations($7) as value',
+  conference_catering: 'select * from conference_catering($7)',
+  conference_delegates: 'select * from conference_delegates($7)',
+  conference_feedback_summary: 'select * from conference_feedback_summary($7)',
   lc_role: 'select lc_role($1) as value',
   lc_term_start: 'select lc_term_start($1) as value',
   lcs_in_country: "select * from lcs_in_country('XX')",
@@ -349,9 +365,11 @@ function assertRead(name: string, rows: Row[], a: Actor, s: Site) {
     case 'can_manage_sub_project': case 'can_manage_tabling_slot': case 'has_pending_project_invite': case 'is_app_moderator': return scalar(false);
     // Conference reads against a conference that doesn't exist: nothing, for anyone.
     // Real conferences are covered by "conference reads" below.
-    case 'can_edit_session': case 'can_manage_agenda': case 'can_plan_conference': case 'can_see_conference': case 'is_conference_admin': case 'is_conference_mc': case 'is_conference_member': return scalar(false);
+    case 'can_see_registrations': case 'can_edit_session': case 'can_manage_agenda': case 'can_plan_conference': case 'can_see_conference': case 'is_conference_admin': case 'is_conference_mc': case 'is_conference_member': return scalar(false);
     case 'conference_role_key': case 'session_conference': return scalar(null);
-    case 'conference_applications': case 'conference_people': return empty();
+    case 'conference_applications': case 'conference_people':
+    case 'conference_catering': case 'conference_delegates': case 'conference_feedback_summary': return empty();
+    case 'lc_conference_delegates': return expect(rows.map(r => r.registration_id)).toEqual(lcp ? seeded.get('conference_registrations')!.filter(r => r.project_id === s.lc.id).map(r => r.id) : []);
     case 'my_oc_applications': return expect(rows).toEqual(seeded.get('conference_oc_applications')!.filter(r => r.user_id === a.id).map(r => ({ id: r.id })));
     case 'lc_oc_applicants': return expect(rows.map(r => r.application_id)).toEqual(lcp ? seeded.get('conference_oc_applications')!.filter(r => r.project_id === s.lc.id).map(r => r.id) : []);
     case '_expa_office_of': case 'find_team_member_id_by_email': case 'mc_in_country': return scalar(null);
@@ -479,6 +497,11 @@ describe('data function inventory', () => {
 
 const mutationCases = {
   apply_to_oc: 'select apply_to_oc($7, $7) as value',
+  cancel_my_registration: 'select cancel_my_registration($7) as value',
+  cover_registration_fee: 'select cover_registration_fee($7) as value',
+  register_for_conference: "select register_for_conference($7, $1, 'Member') as value",
+  set_registration_status: "select set_registration_status($7, 'confirmed', 'paid') as value",
+  submit_conference_feedback: 'select submit_conference_feedback($7, 5) as value',
   create_conference: "select create_conference($2, 'wn_co', 'Attack', 2027) as value",
   decide_oc_application: "select decide_oc_application($7, 'accepted') as value",
   seed_conference_plan: 'select seed_conference_plan($7) as value',
@@ -527,7 +550,11 @@ describe('conference reads', () => {
         try {
           return (await tx.query<Row>(`select is_conference_admin($1) as admin, is_conference_member($1) as member, can_see_conference($1) as sees,
             (select count(*)::int from conference_applications($1)) as apps, (select count(*)::int from conference_people($1)) as people,
-            (select count(*)::int from conference_applications($1) where reviewer_notes is not null) as notes`, [conf.id])).rows[0];
+            (select count(*)::int from conference_applications($1) where reviewer_notes is not null) as notes,
+            (select count(*)::int from conference_delegates($1) where medical_notes is not null) as medical,
+            (select count(*)::int from conference_catering($1)) as catering,
+            (select coalesce(sum(responses), 0)::int from conference_feedback_summary($1)) as feedback,
+            (select count(*)::int from conference_feedback_summary($1) where comments is not null and cardinality(comments) > 0) as comments`, [conf.id])).rows[0];
         } catch (e) { if (a.id === null && /permission denied/.test(String(e))) return null; throw e; }
       });
       if (got === null) continue;
@@ -535,6 +562,8 @@ describe('conference reads', () => {
       expect(got, `${a.role} ${a.id}`).toEqual({
         admin, member, sees: confVisible(conf, a),
         apps: admin ? 1 : 0, people: admin || member ? 1 : 0, notes: admin ? 1 : 0,
+        // Delegate details only for the registration team; catering and feedback totals for the team.
+        medical: admin ? 1 : 0, catering: admin || member ? 1 : 0, feedback: admin || member ? 1 : 0, comments: admin ? 1 : 0,
       });
     }
   }, 120_000);

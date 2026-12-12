@@ -12,7 +12,7 @@ export interface Conference {
   objective_operational?: string | null; objective_educational?: string | null; objective_cultural?: string | null;
   // Registration settings (phase 4)
   fee_amount?: number | null; fee_currency?: string | null; service_charge_pct?: number | null;
-  payment_deadline?: string | null; registration_open?: boolean | null;
+  payment_deadline?: string | null;
 }
 
 export interface OcRole { id: string; key: string | null; title: string; description: string | null; seats: number; sort_order: number }
