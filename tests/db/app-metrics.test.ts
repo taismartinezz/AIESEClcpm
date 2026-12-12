@@ -22,6 +22,7 @@ interface Metrics {
   features: { feature: string; users_7d: number; users_28d: number }[];
   lcs: { name: string; members: number; active_7d: number; active_28d: number }[];
   comments: { rating: number; comment: string }[];
+  funnel: Record<string, number>;
 }
 const metrics = async () => (await q<{ m: Metrics }>("mod", "select app_metrics() as m"))[0].m;
 
@@ -97,6 +98,17 @@ describe("app_metrics()", () => {
     const anaCohort = m.retention.find((c) => c.size === 1 && c.weeks && c.weeks[0] === 1);
     expect(anaCohort).toBeTruthy();                       // came back in week 2
     expect(m.comments).toEqual([expect.objectContaining({ rating: 5, comment: "Saves me two hours a week" })]);
+  });
+
+  it("shows the onboarding funnel: EXPA, LC, coming back, and who is stuck", async () => {
+    // Owen signed up 5 days ago with EXPA but never got into an LC; Ana also used EXPA.
+    await db.query("update user_profiles set created_at = now() - interval '5 days' where id = $1", [u.owen]);
+    for (const who of ["ana", "owen"]) {
+      await db.query("insert into expa_connections (user_id, access_token) values ($1, 'fake-token')", [u[who]]);
+    }
+    const m = await metrics();
+    // Only Ana came back on a later day; Ana, Nora and Sam were active this week.
+    expect(m.funnel).toEqual({ registered: 6, expa_connected: 2, onboarded: 4, returned: 1, active_7d: 3, stuck: 1 });
   });
 
   it("never returns names, emails or ids of people", async () => {

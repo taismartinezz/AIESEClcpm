@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { featureLabel, metricTiles, type AppMetricsTotals } from "@/lib/appMetrics";
+import { featureLabel, funnelSteps, metricTiles, type AppMetricsTotals } from "@/lib/appMetrics";
 import { featureFor } from "@/hooks/useActivityTracking";
 
 const totals = (over: Partial<AppMetricsTotals> = {}): AppMetricsTotals => ({
@@ -31,5 +31,21 @@ describe("activity sections", () => {
     expect(featureFor("/123")).toBe("other");
     expect(featureLabel("scheduling")).toBe("Calendar");
     expect(featureLabel("new-thing")).toBe("New thing");
+  });
+});
+
+describe("onboarding funnel", () => {
+  it("gives each step its share of everyone and the drop since the step before", () => {
+    const steps = funnelSteps({ registered: 50, expa_connected: 48, onboarded: 45, returned: 40, active_7d: 36, stuck: 3 });
+    expect(steps.map((s) => [s.key, s.count, Math.round(s.ofRegistered * 100), s.lost])).toEqual([
+      ["registered", 50, 100, 0], ["expa_connected", 48, 96, 2], ["onboarded", 45, 90, 3], ["returned", 40, 80, 5], ["active_7d", 36, 72, 4],
+    ]);
+  });
+
+  it("copes with no users and never shows a negative drop", () => {
+    const steps = funnelSteps({ registered: 0, expa_connected: 0, onboarded: 0, returned: 0, active_7d: 0, stuck: 0 });
+    expect(steps.every((s) => s.ofRegistered === 0 && s.lost === 0)).toBe(true);
+    // Active this week can exceed "came back" (people who joined today): no negative drop.
+    expect(funnelSteps({ registered: 5, expa_connected: 5, onboarded: 5, returned: 1, active_7d: 4, stuck: 0 }).at(-1)!.lost).toBe(0);
   });
 });

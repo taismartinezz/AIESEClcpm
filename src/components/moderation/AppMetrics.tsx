@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { downloadCsv, toCsv } from "@/lib/csv";
 import { formatDay } from "@/lib/dates";
-import { featureLabel, metricTiles, type AppMetricsData } from "@/lib/appMetrics";
+import { featureLabel, funnelSteps, metricTiles, type AppMetricsData } from "@/lib/appMetrics";
 
 const card: React.CSSProperties = { backgroundColor: "var(--color-surface, #fff)", border: "1px solid var(--color-border, #DDE1E7)", borderRadius: 10, overflow: "hidden" };
 const h2: React.CSSProperties = { fontSize: 12, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.06em", color: "var(--color-secondary)", margin: 0, padding: "10px 14px", borderBottom: "1px solid var(--color-border, #DDE1E7)" };
@@ -70,6 +70,31 @@ export default function AppMetrics() {
           </div>
         ))}
       </section>
+
+      {data.funnel && (
+        <section aria-label="Onboarding funnel" style={card}>
+          <h2 style={h2}>Onboarding funnel: where people drop off</h2>
+          <ol style={{ listStyle: "none", margin: 0, padding: "10px 14px", display: "flex", flexDirection: "column", gap: 8 }}>
+            {funnelSteps(data.funnel).map((s) => (
+              <li key={s.key} style={{ display: "grid", gridTemplateColumns: "minmax(120px, 190px) 1fr auto", gap: 10, alignItems: "center", fontSize: 13 }}>
+                <span>{s.label}</span>
+                <div aria-hidden style={{ height: 10, borderRadius: 5, backgroundColor: "var(--color-dimmed-bg, #EEF1F5)", overflow: "hidden" }}>
+                  <div style={{ height: "100%", width: `${s.ofRegistered * 100}%`, backgroundColor: "var(--color-navy, #0263C4)" }} />
+                </div>
+                <span style={{ whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
+                  <strong>{s.count}</strong>{data.funnel!.registered ? ` · ${Math.round(s.ofRegistered * 100)}%` : ""}
+                  {s.lost > 0 && <span style={{ color: SHORT, fontSize: 12 }}> (−{s.lost})</span>}
+                </span>
+              </li>
+            ))}
+          </ol>
+          {data.funnel.stuck > 0 && (
+            <p style={{ fontSize: 12, color: SHORT, margin: 0, padding: "0 14px 12px" }}>
+              {data.funnel.stuck === 1 ? "1 person signed up 2+ days ago and still isn't" : `${data.funnel.stuck} people signed up 2+ days ago and still aren't`} in an LC or MC.
+            </p>
+          )}
+        </section>
+      )}
 
       <section aria-label="Last 8 weeks" style={card}>
         <h2 style={h2}>Last 8 weeks</h2>

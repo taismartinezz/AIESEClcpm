@@ -12,6 +12,29 @@ export interface AppMetricsData {
   features: { feature: string; users_7d: number; users_28d: number }[];
   lcs: { name: string; mc: string | null; members: number; active_7d: number; active_28d: number; last_active: string | null }[];
   comments: { rating: number; comment: string; at: string }[];
+  /** Missing before migration 20261212003. */
+  funnel?: AppMetricsFunnel;
+}
+export interface AppMetricsFunnel {
+  registered: number; expa_connected: number; onboarded: number; returned: number; active_7d: number; stuck: number;
+}
+
+export interface FunnelStep { key: keyof AppMetricsFunnel; label: string; count: number; ofRegistered: number; lost: number }
+
+/** The onboarding funnel as steps, each with its share of everyone registered and how many dropped since the step before. */
+export function funnelSteps(f: AppMetricsFunnel): FunnelStep[] {
+  const steps: [keyof AppMetricsFunnel, string][] = [
+    ["registered", "Created an account"],
+    ["expa_connected", "Signed in with EXPA"],
+    ["onboarded", "Joined their LC or MC"],
+    ["returned", "Came back another day"],
+    ["active_7d", "Active this week"],
+  ];
+  return steps.map(([key, label], i) => ({
+    key, label, count: f[key],
+    ofRegistered: pct(f[key], f.registered),
+    lost: i === 0 ? 0 : Math.max(0, f[steps[i - 1][0]] - f[key]),
+  }));
 }
 
 export interface MetricTile { label: string; value: string; target?: string; met: boolean | null; note?: string }

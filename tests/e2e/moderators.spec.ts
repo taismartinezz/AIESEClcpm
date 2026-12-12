@@ -21,6 +21,7 @@ const METRICS = {
   features: [{ feature: 'tasks', users_7d: 25, users_28d: 40 }],
   lcs: [{ name: 'AIESEC in Sample City', mc: 'AIESEC in Sample Country', members: 12, active_7d: 9, active_28d: 11, last_active: '2026-12-12' }],
   comments: [{ rating: 5, comment: 'Saves me an hour a week', at: '2026-12-10' }],
+  funnel: { registered: 52, expa_connected: 50, onboarded: 46, returned: 40, active_7d: 31, stuck: 4 },
 }
 const json = (body: unknown) => ({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
 
@@ -90,6 +91,9 @@ test.describe('Moderator sign-in at /moderators', () => {
     await expect(targets).toContainText('User satisfaction90%')
     await expect(page.getByRole('region', { name: 'LCs' })).toContainText('AIESEC in Sample City')
     await expect(page.getByRole('region', { name: 'Feature adoption' })).toContainText('Tasks')
+    const funnel = page.getByRole('region', { name: 'Onboarding funnel' })
+    await expect(funnel).toContainText('Joined their LC or MC46 · 88% (−4)')
+    await expect(funnel).toContainText('4 people signed up 2+ days ago')
     await expect(page.getByText('Saves me an hour a week')).toBeVisible()
     if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/metrics.png`, fullPage: true })
   })
