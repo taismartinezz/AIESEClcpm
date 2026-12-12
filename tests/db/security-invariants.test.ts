@@ -14,6 +14,7 @@ import { createUser, createLc, addMember, asUserCommit } from "./fixtures";
 let db: PGlite;
 const u: Record<string, string> = {};
 let tables: string[] = [];
+let messageId = "";
 
 const commit = async (who: string, sql: string, params: unknown[] = []) =>
   asUserCommit(db, u[who], async () => (await db.query(sql, params)).rows);
@@ -57,6 +58,10 @@ beforeAll(async () => {
   await commit("ana", "select register_for_conference($1, $2, 'Member', '+1 555 0100', 'Vegetarian', 'Asthma inhaler')", [conf.id, north.id]);
   for (const who of ["nora", "ana"]) await commit(who, "select record_activity('dashboard')");
   await commit("ana", "select rate_app(5, 'Nice')");
+  const msg = (await commit("ana", "insert into chat_messages (channel, sender_id, content) values ($1, $2, 'hello team') returning id",
+    [`lab:${north.id}`, u.ana]))[0] as { id: string };
+  await commit("nora", "insert into message_reactions (message_id, user_id, emoji) values ($1, $2, '👍')", [msg.id, u.nora]);
+  messageId = msg.id;
   await db.query(`insert into journal_entries (user_id, content) values ($1, '{"text":"private"}')`, [u.ana]);
   await db.query("insert into notifications (user_id, type, title) values ($1, 'info', 'hi')", [u.ana]);
 
@@ -84,21 +89,16 @@ describe("schema security invariants", () => {
     expect(rows.map((r) => r.proname)).toEqual([]);
   });
 
-  // Known open issue, left as-is because it changes RLS on existing LC data
-  // (needs the owner's OK): every signed-in user can read every chat reaction
-  // (message id, user id, emoji) across all LCs. When it is fixed, empty this list.
-  const KNOWN_BLANKET = ["message_reactions.message_reactions_select"];
-
-  it("no policy is a blanket `true` (except the known open issue)", async () => {
+  it("no policy is a blanket `true`", async () => {
     const { rows } = await db.query<{ t: string; p: string }>(
       `select tablename as t, policyname as p from pg_policies
         where schemaname = 'public' and (trim(coalesce(qual, '')) = 'true' or trim(coalesce(with_check, '')) = 'true')`,
     );
-    expect(rows.map((r) => `${r.t}.${r.p}`)).toEqual(KNOWN_BLANKET);
+    expect(rows.map((r) => `${r.t}.${r.p}`)).toEqual([]);
   });
 
   it("the seed actually put rows in the sensitive tables", async () => {
-    for (const t of ["team_members", "mc_members", "conferences", "conference_registrations",
+    for (const t of ["team_members", "mc_members", "chat_messages", "message_reactions", "conferences", "conference_registrations",
       "app_activity", "app_ratings", "journal_entries", "notifications"]) {
       const { rows } = await db.query<{ n: number }>(`select count(*)::int as n from ${t}`);
       expect(rows[0].n, t).toBeGreaterThan(0);
@@ -118,6 +118,19 @@ describe("schema security invariants", () => {
     expect(leaks).toEqual(["user_profiles"]);
     const { rows } = await asUser(db, u.owen, async (tx: Tx) => tx.query<{ id: string }>("select id from user_profiles"));
     expect(rows.map((r) => r.id)).toEqual([u.owen]);
+  });
+
+  it("chat reactions stay inside the LC: members see them, others can't see or add any", async () => {
+    const seen = (who: string) => asUser(db, u[who], async (tx: Tx) =>
+      (await tx.query<{ n: number }>("select count(*)::int as n from message_reactions")).rows[0].n);
+    expect(await seen("ana")).toBe(1);
+    expect(await seen("nora")).toBe(1);
+    expect(await seen("owen")).toBe(0);
+    expect(await seen("max")).toBe(0); // MC members are not LC members
+    const react = (who: string) => asUser(db, u[who], async (tx: Tx) =>
+      tx.query("insert into message_reactions (message_id, user_id, emoji) values ($1, $2, '🎉')", [messageId, u[who]]));
+    await expect(react("owen")).rejects.toThrow(/row-level security/);
+    await expect(react("ana")).resolves.toBeDefined();
   });
 
   it("a logged-out visitor cannot run the private RPCs", async () => {
