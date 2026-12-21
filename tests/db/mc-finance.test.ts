@@ -2,7 +2,7 @@
 import { describe, it, expect, beforeAll } from "vitest";
 import type { PGlite } from "@electric-sql/pglite";
 import { freshDatabase, asUser, type Tx } from "./harness";
-import { createUser, createLc, addMember, asUserCommit, type Lc } from "./fixtures";
+import { createUser, createLc, addMember, asUserCommit, type Lc, placeInExpaMc } from "./fixtures";
 
 // LC with its president and Fiona (VP Finance & Legality, the LC's finance lead)
 // and Vera (VP Marketing). Linked to an MC: Max is MCP, Val its VP Finance,
@@ -24,6 +24,7 @@ beforeAll(async () => {
   lc = await createLc(db, u.pres, "AIESEC in Northwestern");
   await addMember(db, lc, u.fiona, { role: "vp", leads: ["Finance & Legality"] });
   await addMember(db, lc, u.vera, { role: "vp", leads: ["Marketing"] });
+  await placeInExpaMc(db, u.max, "US");
   mc = await asUserCommit(db, u.max, async () => (await db.query<{ id: string }>("select create_mc('AIESEC in the United States', 'US') as id")).rows[0].id);
   const codes = (await db.query<{ member_code: string; lc_code: string }>("select member_code, lc_code from mcs where id = $1", [mc])).rows[0];
   for (const who of ["val", "mona"]) await asUserCommit(db, u[who], () => db.query("select join_mc($1)", [codes.member_code]));

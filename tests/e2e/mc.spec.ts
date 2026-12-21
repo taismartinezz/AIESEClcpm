@@ -390,6 +390,24 @@ test.describe('National goals and pace', () => {
     expect(body).toMatchObject({ line_id: 'l-hotel', mc_id: 'mc-1', paid_on: '2026-10-01', description: 'Bus to the venue', tags: ['FallCo 2026', 'Transport'], comment: 'Paid by card' })
   })
 
+  test.describe('on a phone', () => {
+    test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+    test('finance: the table scrolls inside its box, not the page, and the payment dialog works', async ({ page }) => {
+      await page.clock.setFixedTime(BUDGET_NOW)
+      await setupAuthMocks(page, 'member', budgetMocks('vp_finance', true))
+      await intercept(page)
+      await page.goto('/mc')
+      await expect(page.getByRole('table')).toContainText('Conference Hotel', { timeout: 10000 })
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+      await page.getByRole('table').getByRole('button', { name: /6,500/ }).click()
+      const dialog = page.getByRole('dialog', { name: '6300 Conference Hotel' })
+      await dialog.getByLabel('Amount spent').fill('12')
+      await dialog.getByLabel('What it was').fill('Taxi')
+      await dialog.getByRole('button', { name: 'Add payment' }).click()
+      await expect.poll(async () => (await writes(page)).some((w) => w.method === 'POST' && w.url.includes('/rest/v1/mc_budget_payments'))).toBe(true)
+    })
+  })
+
   test('finance: the VP Finance pastes lines from the budget sheet', async ({ page }) => {
     await page.clock.setFixedTime(BUDGET_NOW)
     await setupAuthMocks(page, 'member', budgetMocks('vp_finance', true))

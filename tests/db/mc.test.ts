@@ -2,7 +2,7 @@
 import { describe, it, expect, beforeAll } from "vitest";
 import type { PGlite } from "@electric-sql/pglite";
 import { freshDatabase, asUser } from "./harness";
-import { createUser, createLc, addMember, asUserCommit, type Lc } from "./fixtures";
+import { createUser, createLc, addMember, asUserCommit, type Lc, placeInExpaMc } from "./fixtures";
 import { lcNameKey } from "../../src/lib/lcNames";
 
 let db: PGlite;
@@ -24,6 +24,7 @@ beforeAll(async () => {
 
 describe("MC", () => {
   it("is created by its MCP, who sees both codes", async () => {
+    await placeInExpaMc(db, u.mcp, "PT");
     mcId = await asUserCommit(db, u.mcp, async () => (await db.query<{ create_mc: string }>("select create_mc('AIESEC in Portugal', 'PT')")).rows[0].create_mc);
     codes = await asUser(db, u.mcp, async (tx) => (await tx.query<{ member_code: string; lc_code: string }>("select member_code, lc_code from mcs")).rows[0]);
     expect(codes.member_code).toMatch(/^[0-9A-F]{8}$/);
@@ -60,6 +61,7 @@ describe("MC", () => {
   it("setup: a name is required, the country is kept, and a wrong code says which code it was", async () => {
     await expect(asUser(db, u.nobody, (tx) => tx.query("select create_mc('   ', 'ES')"))).rejects.toThrow(/Give the MC a name/);
     await expect(asUser(db, u.nobody, (tx) => tx.query("select create_mc($1, 'ES')", ["x".repeat(81)]))).rejects.toThrow(/under 80/);
+    await placeInExpaMc(db, u.nobody, "ES");
     const id = await asUserCommit(db, u.nobody, async () => (await db.query<{ id: string }>("select create_mc('AIESEC in Spain', 'es') as id")).rows[0].id);
     expect((await db.query<{ country_code: string }>("select country_code from mcs where id = $1", [id])).rows[0].country_code).toBe("ES");
     await expect(asUser(db, u.pres2, (tx) => tx.query("select join_mc($1)", [codes.lc_code]))).rejects.toThrow(/That is an LC code/);
@@ -73,6 +75,7 @@ describe("MC", () => {
   });
 
   it("one MC per country: a second one is refused with a pointer to the first, and the country is required", async () => {
+    await placeInExpaMc(db, u.nobody, "PT");
     await expect(asUser(db, u.nobody, (tx) => tx.query("select create_mc('AIESEC Portugal 2', 'pt')"))).rejects.toThrow(/AIESEC in Portugal is already set up\. Ask your MCP for the member code/);
     await expect(asUser(db, u.nobody, (tx) => tx.query("select create_mc('No country')"))).rejects.toThrow(/Pick your MC's country/);
     expect(await asUser(db, u.nobody, async (tx) => (await tx.query<{ n: string | null }>("select mc_in_country('pt') as n")).rows[0].n)).toBe("AIESEC in Portugal");

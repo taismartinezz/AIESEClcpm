@@ -108,7 +108,7 @@ export default function McBudget({ mc }: { mc: Mc }) {
     return (
       <Fragment key={l.id}>
         <tr>
-          <th scope="row" rowSpan={2} style={{ ...td, ...sticky, ...top, fontWeight: weight, paddingLeft: 8 + depth * 16, verticalAlign: "top", minWidth: 200, maxWidth: 280, whiteSpace: "normal" }}>
+          <th scope="row" rowSpan={2} style={{ ...td, ...sticky, ...top, fontWeight: weight, paddingLeft: 8 + depth * 16, verticalAlign: "top", minWidth: "min(200px, 34vw)", maxWidth: "min(280px, 40vw)", whiteSpace: "normal" }}>
             <button type="button" onClick={() => setOpenLine({ id: l.id, month: null })} title="Payments, tags and comments"
               style={{ background: "none", border: "none", padding: 0, font: "inherit", color: "var(--color-navy)", cursor: "pointer", textAlign: "left" }}>
               <span style={{ color: "var(--color-secondary)", marginRight: 6 }}>{l.code}</span>
@@ -207,7 +207,7 @@ export default function McBudget({ mc }: { mc: Mc }) {
           )}
 
           <Panel title={tag ? `Budget v actuals ${fyLabel(fy)}: only payments tagged ${tag}` : `Budget v actuals ${fyLabel(fy)}`}>
-            <div style={{ overflowX: "auto" }}>
+            <div style={{ overflowX: "auto", position: "relative" }}>
               <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 1500 }}>
                 <thead><tr>
                   <th scope="col" style={{ ...th, ...sticky }}>Account</th>

@@ -252,7 +252,7 @@ function McDashboard({ mc, onChanged }: { mc: Mc; onChanged: () => void }) {
   }
 
   async function removeLc(id: string, name: string) {
-    if (!(await askConfirm(`Remove ${name} from ${mc.name}? Its president can link it again with the LC code.`, { confirmLabel: "Remove" }))) return;
+    if (!(await askConfirm(`Remove ${name} from ${mc.name}? It won't be added back automatically, even when its members sign in with EXPA.`, { confirmLabel: "Remove" }))) return;
     setError(null);
     try {
       const { error: err } = await supabase.rpc("unlink_lc_from_mc", { p_project_id: id });
@@ -444,7 +444,7 @@ function McCodes({ mc, prominent, onChanged }: { mc: Mc; prominent: boolean; onC
         {/* No codes: EXPA says who's in which LC and MC, and where. */}
         <p data-tour="mc-lc-code" style={{ fontSize: 13, margin: 0, lineHeight: 1.5 }}>
           {country
-            ? <>Every LC in <strong>{country}</strong> joins automatically as soon as its LCP signs in with EXPA or sets the LC&apos;s country. Its numbers then show here.</>
+            ? <>Every LC in <strong>{country}</strong> joins automatically as soon as someone from it signs in with EXPA. Its numbers then show here. An LC you remove stays out.</>
             : <>Set your MC&apos;s country below: every LC in it then joins automatically.</>}
         </p>
         <p style={{ fontSize: 13, margin: 0, lineHeight: 1.5, color: "var(--color-secondary)" }}>

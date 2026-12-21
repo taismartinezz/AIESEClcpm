@@ -77,3 +77,11 @@ export async function asUserCommit<T>(db: PGlite, userId: string, fn: () => Prom
     await db.query("select set_config('request.jwt.claim.sub', '', false)");
   }
 }
+
+/** Places a user on an MC in EXPA (what create_mc and setting an MC's country check). */
+export async function placeInExpaMc(db: PGlite, userId: string, country: string, role = "mcp"): Promise<void> {
+  const profile = JSON.stringify({ placement: { kind: "mc", expaId: `mc-${country.toUpperCase()}`, name: `AIESEC in ${country}`, country, role } });
+  await db.query(
+    `insert into expa_connections (user_id, access_token, profile) values ($1, 'x', $2)
+     on conflict (user_id) do update set profile = excluded.profile`, [userId, profile]);
+}
