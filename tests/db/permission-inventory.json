@@ -430,6 +430,12 @@
       "kind": "mutation"
     },
     {
+      "name": "add_lc_to_mc",
+      "args": "p_mc_id uuid, p_project_id uuid",
+      "result": "void",
+      "kind": "mutation"
+    },
+    {
       "name": "adjust_goal_value",
       "args": "p_goal_id uuid, p_delta numeric",
       "result": "numeric",

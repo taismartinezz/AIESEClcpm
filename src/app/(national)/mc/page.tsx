@@ -477,7 +477,15 @@ function McCodes({ mc, prominent, onChanged }: { mc: Mc; prominent: boolean; onC
 /** Which LCs are linked, and which LCs on the app in the MC's country aren't yet. */
 function LinkStatus({ mc, version }: { mc: Mc; version: number }) {
   const [linked, setLinked] = useState<string[] | null>(null);
-  const [inCountry, setInCountry] = useState<string[]>([]);
+  const [inCountry, setInCountry] = useState<{ id: string; name: string }[]>([]);
+  const [reload, setReload] = useState(0);
+  const [addError, setAddError] = useState<string | null>(null);
+  async function addLc(id: string) {
+    setAddError(null);
+    const { error: err } = await supabase.rpc("add_lc_to_mc", { p_mc_id: mc.id, p_project_id: id });
+    if (err) setAddError(`Couldn't add the LC: ${err.message}`);
+    else setReload((n) => n + 1);
+  }
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -488,18 +496,18 @@ function LinkStatus({ mc, version }: { mc: Mc; version: number }) {
       if (cancelled) return;
       // Before migration 20261108001 mc_linked_lcs doesn't exist: show nothing.
       setLinked(l.error ? null : ((l.data ?? []) as { name: string }[]).map((x) => x.name));
-      setInCountry(((c.data ?? []) as { name: string }[]).map((x) => x.name));
+      setInCountry((c.data ?? []) as { id: string; name: string }[]);
     })();
     return () => { cancelled = true; };
-  }, [mc.id, mc.countryCode, version]);
+  }, [mc.id, mc.countryCode, version, reload]);
 
   if (!linked) return null;
-  const notYet = inCountry.filter((n) => !linked.includes(n));
+  const notYet = inCountry.filter((l) => !linked.includes(l.name));
   if (linked.length === 0 && notYet.length === 0 && !mc.countryCode) return null;
   const countryName = countryByCode(mc.countryCode)?.name ?? mc.countryCode;
   const known = linked.length + notYet.length;
   const origin = typeof window !== "undefined" ? window.location.origin : "";
-  const reminder = `Hi! ${notYet.join(", ")}: ${mc.name} follows national numbers in ${APP_NAME} and your LC isn't linked yet. LCPs: open ${origin}/settings#national and enter the LC code ${mc.lcCode}. We only see counts, never names.`;
+  const reminder = `Hi! ${notYet.map((l) => l.name).join(", ")}: ${mc.name} follows national numbers in ${APP_NAME} and your LC isn't linked yet. LCPs: sign in at ${origin} with EXPA and your LC joins by itself, or tell us and we'll add it. We only see counts, never names.`;
   const chip: React.CSSProperties = { display: "inline-block", fontSize: 12, padding: "3px 8px", borderRadius: 999, margin: "0 6px 6px 0" };
   return (
     <Panel title={mc.countryCode && known > 0 ? `LCs: ${linked.length} of ${known} in ${countryName} linked` : "LCs"}>
@@ -519,7 +527,7 @@ function LinkStatus({ mc, version }: { mc: Mc; version: number }) {
         {mc.countryCode && notYet.length === 0 && (
           <p style={{ fontSize: 13, color: "var(--color-secondary)", margin: 0 }}>
             {linked.length === 0
-              ? `No LCs in ${countryName} are on ${APP_NAME} yet. Once an LCP creates their LC here, it shows up in this list until they link it.`
+              ? `No LCs in ${countryName} are on ${APP_NAME} yet. Once an LCP creates their LC here, it joins by itself when they sign in with EXPA, or shows up here for you to add.`
               : `Every LC in ${countryName} that's on ${APP_NAME} is linked.`}
           </p>
         )}
@@ -531,7 +539,16 @@ function LinkStatus({ mc, version }: { mc: Mc; version: number }) {
         {notYet.length > 0 && (
           <div>
             <p style={{ fontSize: 12, fontWeight: 600, color: "var(--color-secondary)", margin: "0 0 6px" }}>On {APP_NAME} but not linked yet ({notYet.length})</p>
-            {notYet.map((n) => <span key={n} style={{ ...chip, border: "1px solid var(--color-border)", color: "var(--color-body)" }}>{n}</span>)}
+            {notYet.map((l) => (
+              <span key={l.id} style={{ ...chip, border: "1px solid var(--color-border)", color: "var(--color-body)" }}>
+                {l.name}
+                {mc.isMcp && (
+                  <> · <button type="button" aria-label={`Add ${l.name} to ${mc.name}`} onClick={() => void addLc(l.id)}
+                    style={{ background: "none", border: "none", padding: 0, font: "inherit", color: "var(--color-navy)", textDecoration: "underline", cursor: "pointer" }}>Add</button></>
+                )}
+              </span>
+            ))}
+            {addError && <p role="alert" style={{ fontSize: 12, color: "var(--color-error)", margin: "0 0 6px" }}>{addError}</p>}
             <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginTop: 4 }}>
               <CopyButton text={reminder} label="Copy reminder message" />
             </div>

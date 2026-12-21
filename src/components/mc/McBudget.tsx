@@ -108,13 +108,16 @@ export default function McBudget({ mc }: { mc: Mc }) {
     return (
       <Fragment key={l.id}>
         <tr>
-          <th scope="row" rowSpan={2} style={{ ...td, ...sticky, ...top, fontWeight: weight, paddingLeft: 8 + depth * 16, verticalAlign: "top", minWidth: "min(200px, 34vw)", maxWidth: "min(280px, 40vw)", whiteSpace: "normal" }}>
+          <th scope="row" rowSpan={2} style={{ ...td, ...sticky, ...top, fontWeight: weight, paddingLeft: 8 + depth * 16, verticalAlign: "top", whiteSpace: "normal" }}>
+            {/* Table cells ignore max-width: the box inside sets the column's width. */}
+            <div style={{ width: "min(220px, 26vw)", overflowWrap: "anywhere" }}>
             <button type="button" onClick={() => setOpenLine({ id: l.id, month: null })} title="Payments, tags and comments"
               style={{ background: "none", border: "none", padding: 0, font: "inherit", color: "var(--color-navy)", cursor: "pointer", textAlign: "left" }}>
               <span style={{ color: "var(--color-secondary)", marginRight: 6 }}>{l.code}</span>
               <span style={{ textDecoration: "underline" }}>{l.name}</span>
             </button>
             {l.notes && <span title={l.notes} style={{ display: "block", fontSize: 11, fontWeight: 400, color: "var(--color-secondary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{l.notes}</span>}
+            </div>
           </th>
           <td style={{ ...td, ...top, textAlign: "left", color: "var(--color-secondary)" }}>Budget</td>
           <td rowSpan={2} style={{ ...td, ...top, verticalAlign: "top", color: "var(--color-secondary)" }}>{cellMoney(s.prevBudget)}</td>
@@ -208,7 +211,7 @@ export default function McBudget({ mc }: { mc: Mc }) {
 
           <Panel title={tag ? `Budget v actuals ${fyLabel(fy)}: only payments tagged ${tag}` : `Budget v actuals ${fyLabel(fy)}`}>
             <div style={{ overflowX: "auto", position: "relative" }}>
-              <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 1500 }}>
+              <table style={{ width: "max-content", minWidth: "100%", borderCollapse: "collapse" }}>
                 <thead><tr>
                   <th scope="col" style={{ ...th, ...sticky }}>Account</th>
                   <th scope="col" style={{ ...th, textAlign: "left" }}><span className="sr-only">Row</span></th>

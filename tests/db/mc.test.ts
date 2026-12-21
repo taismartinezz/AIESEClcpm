@@ -31,13 +31,15 @@ describe("MC", () => {
     expect(await asUser(db, u.nobody, async (tx) => (await tx.query("select * from mcs")).rows)).toEqual([]);
   });
 
-  it("only an LC's president links it, with the LC code", async () => {
+  it("LC codes no longer link an LC; the MCP adds LCs in their country", async () => {
     await expect(asUser(db, u.olga, (tx) => tx.query("select link_lc_to_mc($1, $2)", [lc1.id, codes.lc_code]))).rejects.toThrow(/Only the LC president/);
-    // The member code in the LC-code box says which code it was.
-    await expect(asUser(db, u.pres1, (tx) => tx.query("select link_lc_to_mc($1, $2)", [lc1.id, codes.member_code]))).rejects.toThrow(/That is the MC's member code/);
-    await expect(asUser(db, u.pres1, (tx) => tx.query("select link_lc_to_mc($1, 'NOPE1234')", [lc1.id]))).rejects.toThrow(/No MC has that LC code/);
-    await asUserCommit(db, u.pres1, () => db.query("select link_lc_to_mc($1, $2)", [lc1.id, codes.lc_code]));
-    await asUserCommit(db, u.pres2, () => db.query("select link_lc_to_mc($1, $2)", [lc2.id, codes.lc_code]));
+    await expect(asUser(db, u.pres1, (tx) => tx.query("select link_lc_to_mc($1, $2)", [lc1.id, codes.lc_code]))).rejects.toThrow(/LC codes are no longer used/);
+    // Not in Portugal yet: the MCP can't add them.
+    await expect(asUser(db, u.mcp, (tx) => tx.query("select add_lc_to_mc($1, $2)", [mcId, lc1.id]))).rejects.toThrow(/Only an LC in your country/);
+    await db.query("update projects set country_code = 'PT' where id = any($1)", [[lc1.id, lc2.id]]);
+    await expect(asUser(db, u.pres1, (tx) => tx.query("select add_lc_to_mc($1, $2)", [mcId, lc1.id]))).rejects.toThrow(/Only the MCP/);
+    await asUserCommit(db, u.mcp, () => db.query("select add_lc_to_mc($1, $2)", [mcId, lc1.id]));
+    await asUserCommit(db, u.mcp, () => db.query("select add_lc_to_mc($1, $2)", [mcId, lc2.id]));
   });
 
   it("MC members get counts per LC and product, and nothing from inside the LCs", async () => {
@@ -76,7 +78,7 @@ describe("MC", () => {
 
   it("one MC per country: a second one is refused with a pointer to the first, and the country is required", async () => {
     await placeInExpaMc(db, u.nobody, "PT");
-    await expect(asUser(db, u.nobody, (tx) => tx.query("select create_mc('AIESEC Portugal 2', 'pt')"))).rejects.toThrow(/AIESEC in Portugal is already set up\. Ask your MCP for the member code/);
+    await expect(asUser(db, u.nobody, (tx) => tx.query("select create_mc('AIESEC Portugal 2', 'pt')"))).rejects.toThrow(/AIESEC in Portugal is already set up\. Sign in with EXPA/);
     await expect(asUser(db, u.nobody, (tx) => tx.query("select create_mc('No country')"))).rejects.toThrow(/Pick your MC's country/);
     expect(await asUser(db, u.nobody, async (tx) => (await tx.query<{ n: string | null }>("select mc_in_country('pt') as n")).rows[0].n)).toBe("AIESEC in Portugal");
     expect(await asUser(db, u.nobody, async (tx) => (await tx.query<{ n: string | null }>("select mc_in_country('FR') as n")).rows[0].n)).toBeNull();

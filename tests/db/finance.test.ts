@@ -58,7 +58,7 @@ beforeAll(async () => {
   const codes = (await db.query<{ member_code: string; lc_code: string }>("select member_code, lc_code from mcs where id = $1", [mc])).rows[0];
   await asUserCommit(db, u.val, () => db.query("select join_mc($1)", [codes.member_code]));
   await asUserCommit(db, u.max, () => db.query("select set_mc_member_role($1, $2, 'vp_finance')", [mc, u.val]));
-  await asUserCommit(db, u.pres, () => db.query("select link_lc_to_mc($1, $2)", [lc.id, codes.lc_code]));
+  await db.query("update projects set mc_id = $2 where id = $1", [lc.id, mc]);
 }, 60_000);
 
 describe("who keeps the books", () => {

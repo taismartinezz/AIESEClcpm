@@ -450,6 +450,7 @@ describe('data function inventory', () => {
 
 const mutationCases = {
   accept_mcp_handover: 'select accept_mcp_handover($2) as value',
+  add_lc_to_mc: 'select add_lc_to_mc($2, $1) as value',
   adjust_goal_value: 'select adjust_goal_value($7, 1) as value',
   cancel_mcp_handover: 'select cancel_mcp_handover($2) as value',
   create_demo_lc: 'select create_demo_lc() as value',

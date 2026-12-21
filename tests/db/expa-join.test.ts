@@ -132,8 +132,11 @@ describe("joining from EXPA", () => {
 
   it("MC: someone who set it up as MCP but is VP Finance in EXPA becomes VP Finance at their next sign-in", async () => {
     const us = { kind: "mc", expaId: "1630", name: "AIESEC in the United States", country: "US", department: null };
-    const fin = await expaUser("usfin", { ...us, role: "vp_finance", department: "fin" });
+    // They were MCP in EXPA when they set it up, and are VP Finance now.
+    const fin = await expaUser("usfin", { ...us, role: "mcp" });
     const mcId = await asUserCommit(db, fin, async () => (await db.query<{ id: string }>("select create_mc('AIESEC in the United States', 'US') as id")).rows[0].id);
+    await db.query("update expa_connections set profile = jsonb_set(profile, '{placement}', $2::jsonb) where user_id = $1",
+      [fin, JSON.stringify({ ...us, role: "vp_finance", department: "fin" })]);
     expect((await db.query("select role from mc_members where mc_id = $1 and user_id = $2", [mcId, fin])).rows[0]).toEqual({ role: "mcp" });
     expect(await join(fin)).toMatchObject({ status: "already", kind: "mc", id: mcId, role: "vp_finance", updated: true });
     expect((await db.query("select role from mc_members where mc_id = $1 and user_id = $2", [mcId, fin])).rows[0]).toEqual({ role: "vp_finance" });
