@@ -83,8 +83,8 @@ export const HELP_TOPICS: HelpTopic[] = [
   {
     id: "national", title: "The national view (MC)", forRoles: ["mc", "president"], video: "",
     steps: [
-      "MCP: go to National, create the MC and share the LC code with LC presidents.",
-      "LCP: Settings → National (MC) → paste the LC code.",
+      "Sign in with EXPA: the MC is set up from EXPA the first time someone on it signs in, and everyone gets their EXPA role (MCP, VP Finance or MC member).",
+      "No codes: every LC in the MC's country joins it automatically.",
       "The MC sees counts per LC and product only, never names or wellbeing data.",
     ],
   },
@@ -94,6 +94,14 @@ export interface Release { id: string; date: string; title: string; items: strin
 
 /** Newest first. Bump the first id to show "What's new" again. */
 export const RELEASES: Release[] = [
+  {
+    id: "2026-11-mc-budget", date: "2026-11-19", title: "The MC budget",
+    items: [
+      "National → Finance is now the MC's own budget, for the MCP and the VP Finance: budget v actuals per account line and month, July to June, next to last year's budget.",
+      "Paste the lines from your budget sheet. Sub-lines like 6251-01 add up into 6251.",
+      "Record each payment on its line with the amount spent, tags like FallCo 2026, and a comment. Select a tag to see only what was spent under it.",
+    ],
+  },
   {
     id: "2026-11-tour-chapters", date: "2026-11-10", title: "A shorter tour, in chapters",
     items: [

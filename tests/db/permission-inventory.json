@@ -41,6 +41,8 @@
     "lc_swot",
     "lit_annotations",
     "literature_items",
+    "mc_budget_lines",
+    "mc_budget_payments",
     "mc_lc_targets",
     "mc_members",
     "mc_messages",
@@ -218,6 +220,24 @@
       "kind": "trigger"
     },
     {
+      "name": "_mc_budget_lines_check",
+      "args": "",
+      "result": "trigger",
+      "kind": "trigger"
+    },
+    {
+      "name": "_mc_budget_payments_check",
+      "args": "",
+      "result": "trigger",
+      "kind": "trigger"
+    },
+    {
+      "name": "_mcs_link_country_lcs",
+      "args": "",
+      "result": "trigger",
+      "kind": "trigger"
+    },
+    {
       "name": "_meeting_proposal_guard",
       "args": "",
       "result": "trigger",
@@ -261,6 +281,12 @@
     },
     {
       "name": "_projects_currency_from_country",
+      "args": "",
+      "result": "trigger",
+      "kind": "trigger"
+    },
+    {
+      "name": "_projects_mc_by_country",
       "args": "",
       "result": "trigger",
       "kind": "trigger"
@@ -410,6 +436,12 @@
       "kind": "read"
     },
     {
+      "name": "can_keep_mc_budget",
+      "args": "p_mc_id uuid",
+      "result": "boolean",
+      "kind": "read"
+    },
+    {
       "name": "can_manage_member",
       "args": "p_project_id uuid, p_user_id uuid",
       "result": "boolean",
@@ -430,6 +462,12 @@
     {
       "name": "can_read_finance",
       "args": "p_project_id uuid",
+      "result": "boolean",
+      "kind": "read"
+    },
+    {
+      "name": "can_read_mc_budget",
+      "args": "p_mc_id uuid",
       "result": "boolean",
       "kind": "read"
     },
@@ -807,14 +845,14 @@
     },
     {
       "name": "mc_finance_lcs",
-      "args": "p_mc_id uuid",
-      "result": "TABLE(project_id uuid, name text, currency text, term_start_date date, finance_reviewed_on date, has_university_account boolean)",
+      "args": "",
+      "result": "TABLE(project_id uuid, name text, currency text, term_start_date date, finance_reviewed_on date)",
       "kind": "internal"
     },
     {
       "name": "mc_finance_lcs",
-      "args": "",
-      "result": "TABLE(project_id uuid, name text, currency text, term_start_date date, finance_reviewed_on date)",
+      "args": "p_mc_id uuid",
+      "result": "TABLE(project_id uuid, name text, currency text, term_start_date date, finance_reviewed_on date, has_university_account boolean)",
       "kind": "internal"
     },
     {
