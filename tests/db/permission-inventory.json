@@ -16,6 +16,8 @@
     "event_invitees",
     "event_rsvps",
     "events",
+    "exchange_checklist",
+    "exchange_contacts",
     "exchange_history",
     "exchanges",
     "expa_connections",
@@ -130,6 +132,12 @@
       "kind": "trigger"
     },
     {
+      "name": "_exchange_contacts_sync",
+      "args": "",
+      "result": "trigger",
+      "kind": "trigger"
+    },
+    {
       "name": "_exchange_outreach_stop",
       "args": "",
       "result": "trigger",
@@ -143,6 +151,12 @@
     },
     {
       "name": "_exchanges_log_history",
+      "args": "",
+      "result": "trigger",
+      "kind": "trigger"
+    },
+    {
+      "name": "_exchanges_round_robin",
       "args": "",
       "result": "trigger",
       "kind": "trigger"

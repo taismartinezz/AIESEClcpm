@@ -3,7 +3,9 @@
 -- 1. Round-robin: a new exchange with no owner goes to the next member of the
 --    department that runs the product (members whose term hasn't ended; VPs
 --    aren't in the rotation). The department remembers who got the last one.
---    The president turns it off per department (departments.auto_assign).
+--    Off until the president turns it on per department (departments.auto_assign):
+--    since 20261110001 only the president and the department's VP can open an
+--    exchange, so members it hands exchanges to can't see them yet.
 -- 2. Contact log: calls, WhatsApps, emails and meetings with an EP. The first
 --    one (notes don't count) sets exchanges.first_contacted_at, which the app
 --    uses for the "contact within 48h" rule.
@@ -16,7 +18,7 @@
 -- ── 1. Round-robin ───────────────────────────────────────────────────────────
 
 alter table departments
-  add column if not exists auto_assign           boolean not null default true,
+  add column if not exists auto_assign           boolean not null default false,
   add column if not exists last_assigned_user_id uuid references user_profiles(id) on delete set null;
 
 -- Runs after trg_exchanges_guard (triggers fire in name order), so the

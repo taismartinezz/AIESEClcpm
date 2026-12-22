@@ -75,6 +75,8 @@ beforeAll(async () => {
         const ex = (await db.query<{ id: string }>('select id from exchanges where project_id=$1 and department_id=$2', [lc.id, dep])).rows[0].id;
         const en = (await db.query<{ id: string }>('insert into outreach_enrollments (project_id, sequence_id, exchange_id, sender_id) values ($1, $2, $3, $4) returning id', [lc.id, seq, ex, owner])).rows[0].id;
         await db.query("insert into outreach_messages (project_id, exchange_id, enrollment_id, sender_id, to_email, subject, status) values ($1, $2, $3, $4, 'private@example.com', 'Private email', 'sent')", [lc.id, ex, en, owner]);
+        await db.query("insert into exchange_contacts (exchange_id, kind, body, created_by) values ($1, 'call', 'Private call notes', $2)", [ex, owner]);
+        await db.query("insert into exchange_checklist (exchange_id, item_key, done_by) values ($1, 'visa', $2)", [ex, owner]);
       }
       for (const p of people) {
         await db.query(`insert into expense_claims (project_id, submitted_by, amount, currency, description, department_id, receipt_path)
@@ -123,7 +125,7 @@ function expected(table: string, row: Row, a: Actor): boolean {
     case 'exchanges': case 'partners': case 'finance_entries': case 'outreach_templates': return privateDepartment;
     case 'expense_claims': return privateDepartment || !!a.id && row.submitted_by === a.id;
     case 'finance_entry_changes': return ownLc && a.role === 'lcp';
-    case 'exchange_history': return (seeded.get('exchanges') ?? []).some(p => p.id === row.exchange_id && expected('exchanges', p, a));
+    case 'exchange_history': case 'exchange_contacts': case 'exchange_checklist': return (seeded.get('exchanges') ?? []).some(p => p.id === row.exchange_id && expected('exchanges', p, a));
     case 'partner_contacts': case 'partner_activities': return (seeded.get('partners') ?? []).some(p => p.id === row.partner_id && expected('partners', p, a));
     case 'outreach_sequences': return ownLc && (a.role === 'lcp' || a.role === 'lcvp' && row.product === (a.department === sites.find(s => s.lc.id === a.lc)!.lc.departments['Outgoing Global Volunteer'] ? 'ogv' : 'igv'));
     case 'outreach_steps': return (seeded.get('outreach_sequences') ?? []).some(p => p.id === row.sequence_id && expected('outreach_sequences', p, a));
