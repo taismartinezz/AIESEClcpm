@@ -8415,6 +8415,8 @@ notify pgrst, 'reload schema';
 alter table departments
   add column if not exists auto_assign           boolean not null default false,
   add column if not exists last_assigned_user_id uuid references user_profiles(id) on delete set null;
+-- If an earlier run added it with default true.
+alter table departments alter column auto_assign set default false;
 
 -- Runs after trg_exchanges_guard (triggers fire in name order), so the
 -- department is already filled in.
