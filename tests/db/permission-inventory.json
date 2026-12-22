@@ -144,6 +144,12 @@
       "kind": "trigger"
     },
     {
+      "name": "_exchanges_first_contact_guard",
+      "args": "",
+      "result": "trigger",
+      "kind": "trigger"
+    },
+    {
       "name": "_exchanges_guard",
       "args": "",
       "result": "trigger",
