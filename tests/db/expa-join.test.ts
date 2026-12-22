@@ -132,16 +132,20 @@ describe("joining from EXPA", () => {
 
   it("MC: someone who set it up as MCP but is VP Finance in EXPA becomes VP Finance at their next sign-in", async () => {
     const us = { kind: "mc", expaId: "1630", name: "AIESEC in the United States", country: "US", department: null };
-    const fin = await expaUser("usfin", { ...us, role: "vp_finance", department: "fin" });
+    // They were MCP in EXPA when they set it up, and are VP Finance now.
+    const fin = await expaUser("usfin", { ...us, role: "mcp" });
     const mcId = await asUserCommit(db, fin, async () => (await db.query<{ id: string }>("select create_mc('AIESEC in the United States', 'US') as id")).rows[0].id);
+    await db.query("update expa_connections set profile = jsonb_set(profile, '{placement}', $2::jsonb) where user_id = $1",
+      [fin, JSON.stringify({ ...us, role: "vp_finance", department: "fin" })]);
     expect((await db.query("select role from mc_members where mc_id = $1 and user_id = $2", [mcId, fin])).rows[0]).toEqual({ role: "mcp" });
     expect(await join(fin)).toMatchObject({ status: "already", kind: "mc", id: mcId, role: "vp_finance", updated: true });
     expect((await db.query("select role from mc_members where mc_id = $1 and user_id = $2", [mcId, fin])).rows[0]).toEqual({ role: "vp_finance" });
-    // An LC in the US set up later joins it by country.
-    const usLcp = await createUser(db, "uslcp");
-    const usLc = await createLc(db, usLcp, "AIESEC in Northwestern");
-    await db.query("update projects set country_code = 'US' where id = $1", [usLc.id]);
-    expect((await db.query("select mc_id from projects where id = $1", [usLc.id])).rows[0]).toEqual({ mc_id: mcId });
+    // An LC in the US set up later by its LCP from EXPA joins it by country.
+    const usLcp = await expaUser("uslcp", { kind: "lc", expaId: "1700", name: "Northwestern", country: "US", role: "president" });
+    await db.query("insert into user_profiles (id, name) values ($1, 'Us Lcp')", [usLcp]);
+    const usLc = await asUserCommit(db, usLcp, async () => (await db.query<{ id: string }>(
+      "insert into projects (name, owner_id, country_code) values ('AIESEC in Northwestern', $1, 'US') returning id", [usLcp])).rows[0].id);
+    expect((await db.query("select mc_id, expa_country_code from projects where id = $1", [usLc])).rows[0]).toEqual({ mc_id: mcId, expa_country_code: "US" });
   });
 
   it("without a placement (an EP, or no EXPA) nothing happens; the role can't be made up", async () => {

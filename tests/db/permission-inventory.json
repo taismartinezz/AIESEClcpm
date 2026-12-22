@@ -172,6 +172,12 @@
       "kind": "read"
     },
     {
+      "name": "_expa_placement_country",
+      "args": "p_kind text, p_expa_id text",
+      "result": "text",
+      "kind": "read"
+    },
+    {
       "name": "_expense_claim_status_changed",
       "args": "",
       "result": "trigger",
@@ -220,6 +226,12 @@
       "kind": "trigger"
     },
     {
+      "name": "_mc_budget_created_by",
+      "args": "",
+      "result": "trigger",
+      "kind": "trigger"
+    },
+    {
       "name": "_mc_budget_lines_check",
       "args": "",
       "result": "trigger",
@@ -227,6 +239,18 @@
     },
     {
       "name": "_mc_budget_payments_check",
+      "args": "",
+      "result": "trigger",
+      "kind": "trigger"
+    },
+    {
+      "name": "_mc_members_role_source",
+      "args": "",
+      "result": "trigger",
+      "kind": "trigger"
+    },
+    {
+      "name": "_mcs_country_guard",
       "args": "",
       "result": "trigger",
       "kind": "trigger"
@@ -287,6 +311,12 @@
     },
     {
       "name": "_projects_mc_by_country",
+      "args": "",
+      "result": "trigger",
+      "kind": "trigger"
+    },
+    {
+      "name": "_projects_mc_guard",
       "args": "",
       "result": "trigger",
       "kind": "trigger"
@@ -396,6 +426,12 @@
     {
       "name": "accept_mcp_handover",
       "args": "p_mc_id uuid",
+      "result": "void",
+      "kind": "mutation"
+    },
+    {
+      "name": "add_lc_to_mc",
+      "args": "p_mc_id uuid, p_project_id uuid",
       "result": "void",
       "kind": "mutation"
     },

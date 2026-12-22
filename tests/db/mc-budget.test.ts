@@ -2,7 +2,7 @@
 import { describe, it, expect, beforeAll } from "vitest";
 import type { PGlite } from "@electric-sql/pglite";
 import { freshDatabase, asUser, type Tx } from "./harness";
-import { createUser, createLc, asUserCommit } from "./fixtures";
+import { createUser, createLc, asUserCommit, placeInExpaMc } from "./fixtures";
 
 // MC US: Max is MCP, Val its VP Finance, Mona an MC member. Pres runs an LC in
 // the US. MC PT (Pia is its MCP) is another MC.
@@ -23,7 +23,9 @@ const pay = (tx: Tx, lineId: string, paidOn = "2026-10-03", tags: string[] = [])
 beforeAll(async () => {
   db = await freshDatabase();
   for (const n of ["max", "val", "mona", "pres", "pia", "out"]) u[n] = await createUser(db, n);
+  await placeInExpaMc(db, u.max, "US");
   mc = await asUserCommit(db, u.max, async () => (await db.query<{ id: string }>("select create_mc('AIESEC in the United States', 'US') as id")).rows[0].id);
+  await placeInExpaMc(db, u.pia, "PT");
   otherMc = await asUserCommit(db, u.pia, async () => (await db.query<{ id: string }>("select create_mc('AIESEC in Portugal', 'PT') as id")).rows[0].id);
   await db.query("insert into mc_members (mc_id, user_id, role) values ($1, $2, 'member')", [mc, u.mona]);
   const lc = await createLc(db, u.pres, "AIESEC in Chicago");

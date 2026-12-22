@@ -2,7 +2,7 @@
 import { describe, it, expect, beforeAll } from "vitest";
 import type { PGlite } from "@electric-sql/pglite";
 import { freshDatabase, asUser } from "./harness";
-import { createUser, createLc, addMember, asUserCommit, type Lc } from "./fixtures";
+import { createUser, createLc, addMember, asUserCommit, type Lc, placeInExpaMc } from "./fixtures";
 
 let db: PGlite;
 let linked: Lc;
@@ -17,10 +17,11 @@ beforeAll(async () => {
   linked = await createLc(db, u.pres, "AIESEC in Lisbon");
   unlinked = await createLc(db, u.pres2, "AIESEC in Porto");
   await addMember(db, linked, u.olga, { role: "vp", leads: [OGV] });
+  await placeInExpaMc(db, u.mcp, "PT");
   mcId = await asUserCommit(db, u.mcp, async () => (await db.query<{ id: string }>("select create_mc('AIESEC in Portugal', 'PT') as id")).rows[0].id);
   const { rows } = await db.query<{ member_code: string; lc_code: string }>("select member_code, lc_code from mcs where id = $1", [mcId]);
   await asUserCommit(db, u.mcvp, () => db.query("select join_mc($1)", [rows[0].member_code]));
-  await asUserCommit(db, u.pres, () => db.query("select link_lc_to_mc($1, $2)", [linked.id, rows[0].lc_code]));
+  await db.query("update projects set mc_id = $2 where id = $1", [linked.id, mcId]);
   // Pipeline: one approved today, one approved 90 days ago and still not realized, one from EXPA.
   await asUserCommit(db, u.olga, async () => {
     await db.query("insert into exchanges (project_id, product, person_name, stage, approved_at, created_by) values ($1, 'ogv', 'Secret A', 'approved', current_date, $2)", [linked.id, u.olga]);
