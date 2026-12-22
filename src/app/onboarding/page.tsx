@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { APP_NAME } from "@/lib/brand";
 import { useRouter } from "next/navigation";
-import { Users, BookOpen, Check, X, Search, ChevronDown } from "lucide-react";
+import { Users, BookOpen, Check, X, Search, ChevronDown, Globe2 } from "lucide-react";
 import { supabase, isSupabaseConfigured } from "@/lib/supabase";
 import { ACTIVE_LC_STORAGE_KEY } from "@/context/ProjectContext";
 import { searchInstitutions, type InstitutionResult } from "@/lib/institutions";
@@ -11,6 +11,11 @@ import { WorkingHoursEditor } from "@/components/ui/WorkingHoursEditor";
 import { ACTIVE_PROMPT_IDS } from "@/lib/mock-data";
 import CountryCombobox from "@/components/ui/CountryCombobox";
 import { countryByCode } from "@/lib/aiesecCountries";
+import { countryFromMc, isLcPresident, lcDisplayName, type ExpaProfile } from "@/lib/expa-profile";
+import { switchExpaAccount } from "@/lib/expa-switch";
+import { lcNameKey } from "@/lib/lcNames";
+import BrandLogo from "@/components/ui/BrandLogo";
+import { isAppModerator } from "@/lib/postAuthRedirect";
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
@@ -18,8 +23,8 @@ type Role = "president" | "member";
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
-const CREATE_STEPS = 6;   // role, country, LC, time zone, invites, check-in preview
-const JOIN_STEPS = 6;     // role, country, code, profile, time zone, check-in preview
+const CREATE_STEPS = 5;   // role, country, LC, time zone, invites
+const JOIN_STEPS = 5;     // role, country, code, profile, time zone
 
 
 // ── Shared styles ─────────────────────────────────────────────────────────────
@@ -270,71 +275,6 @@ function SectionTitle({ title, subtitle, large }: { title: string; subtitle?: st
   );
 }
 
-// ── Wellbeing preview (shared) ────────────────────────────────────────────────
-
-const SAMPLE_QUESTIONS = [
-  "I have had enough energy for my AIESEC responsibilities this week.",
-  "My AIESEC workload has felt manageable this week.",
-  "I have felt supported by my VP or team leader this week.",
-];
-
-function WellbeingPreview({ role }: { role: "president" | "member" }) {
-  const [sample, setSample] = useState<Record<number, number>>({});
-  return (
-    <div>
-      {role === "president" ? (
-        <p style={{ fontFamily: "var(--font-roboto)", fontSize: 13, color: "var(--color-secondary)", margin: "0 0 20px", lineHeight: 1.6 }}>
-          Your VPs and members answer a one-minute check-in every two weeks. You&apos;ll see averages for the
-          executive board and for each department, never anyone&apos;s individual answers, and only
-          for weeks when enough people responded to keep everyone anonymous.
-        </p>
-      ) : (
-        <p style={{ fontFamily: "var(--font-roboto)", fontSize: 13, color: "var(--color-secondary)", margin: "0 0 20px", lineHeight: 1.6 }}>
-          Every two weeks you&apos;ll get a one-minute check-in. Your VP and LCP see the average for your
-          department, never your individual answers, and only when enough people have responded.
-        </p>
-      )}
-      <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-        {SAMPLE_QUESTIONS.map((q, i) => (
-          <div key={i} style={{ padding: "14px 16px", backgroundColor: "var(--color-canvas)", border: "1px solid var(--color-border)", borderRadius: 8 }}>
-            <p style={{ fontFamily: "var(--font-roboto)", fontSize: 13, color: "var(--color-body)", margin: "0 0 10px", lineHeight: 1.4 }}>{q}</p>
-            <div style={{ display: "flex", gap: 8 }}>
-              {[1,2,3,4,5].map((v) => (
-                <button
-                  key={v}
-                  onClick={() => setSample((prev) => ({ ...prev, [i]: v }))}
-                  style={{
-                    flex: 1,
-                    height: 36,
-                    borderRadius: 6,
-                    border: `1.5px solid ${sample[i] === v ? "var(--color-navy)" : "var(--color-border)"}`,
-                    backgroundColor: sample[i] === v ? "var(--color-navy)" : "var(--color-surface)",
-                    color: sample[i] === v ? "#fff" : "var(--color-secondary)",
-                    fontFamily: "var(--font-roboto)",
-                    fontWeight: 700,
-                    fontSize: 13,
-                    cursor: "pointer",
-                    transition: "all 120ms ease",
-                  }}
-                >
-                  {v}
-                </button>
-              ))}
-            </div>
-            <div style={{ display: "flex", justifyContent: "space-between", marginTop: 4 }}>
-              <span style={{ fontSize: 10, color: "var(--color-secondary)" }}>Not at all</span>
-              <span style={{ fontSize: 10, color: "var(--color-secondary)" }}>Very much</span>
-            </div>
-          </div>
-        ))}
-      </div>
-      <p style={{ fontFamily: "var(--font-roboto)", fontSize: 11, color: "var(--color-secondary)", margin: "14px 0 0", textAlign: "center" }}>
-        ↑ Try it out. This is just a preview, nothing is recorded.
-      </p>
-    </div>
-  );
-}
-
 // ── Supabase sync ─────────────────────────────────────────────────────────────
 // Creating an LC: insert the project (DB triggers seed the President/VP/Member
 // roles), then join it as president. The president creates departments later.
@@ -345,7 +285,7 @@ async function syncOnboardingToSupabase({
   projectName, institution,
   userName, userRole, inviteCode, enteredInviteCode, bio, inviteEmails,
   timezone, workingHours,
-  activePromptIds, customPrompts, countryCode,
+  activePromptIds, customPrompts, countryCode, avatarUrl,
 }: {
   projectName: string; institution: string;
   userName: string; userRole: "president" | "member"; inviteCode?: string;
@@ -353,7 +293,7 @@ async function syncOnboardingToSupabase({
   inviteEmails?: { email: string; code: string; roleName?: string }[];
   timezone?: string; workingHours?: Record<string, { start: string; end: string } | null>;
   activePromptIds?: string[]; customPrompts?: { id: string; text: string }[];
-  countryCode?: string;
+  countryCode?: string; avatarUrl?: string | null;
 }): Promise<string | null> {
   try {
     const { data: { session } } = await supabase.auth.getSession();
@@ -371,6 +311,7 @@ async function syncOnboardingToSupabase({
     };
     if (bio) profilePayload.bio = bio;
     if (countryCode) profilePayload.country_code = countryCode;
+    if (avatarUrl) profilePayload.avatar_url = avatarUrl;
     if (userRole === "president" && institution) profilePayload.institution = institution;
     const { error: profileError } = await supabase
       .from("user_profiles")
@@ -466,6 +407,14 @@ export default function OnboardingPage() {
   const [countryConfirmed, setCountryConfirmed] = useState(false);
   const [countryLcs, setCountryLcs] = useState<{ id: string; name: string }[]>([]);
   const [role, setRole] = useState<Role | null>(null);
+  // "I'm on the national team (MC)": not an LC role; Continue goes to /mc.
+  const [mcChosen, setMcChosen] = useState(false);
+  // Details from the person's EXPA profile ("Continue with EXPA"), if any.
+  const [expa, setExpa] = useState<ExpaProfile | null>(null);
+  // Signed in with EXPA but their LC or MC isn't on the app yet (set by /auth/expa/finish).
+  const [expaMissing, setExpaMissing] = useState<{ kind: "lc" | "mc"; name: string } | null>(null);
+  // Signed in with an EXPA account that shows no LC or MC position (its email).
+  const [expaNone, setExpaNone] = useState<string | null>(null);
 
   // Create-LC step 2
   const [piProjectName, setPiProjectName] = useState("");
@@ -547,6 +496,12 @@ export default function OnboardingPage() {
       const { data: { session } } = await supabase.auth.getSession();
       if (!session) { router.push("/login"); return; }
 
+      // Moderators need no LC: their home is /moderation (unless they chose to add an LC).
+      if (!new URLSearchParams(window.location.search).has("add") && await isAppModerator()) {
+        router.replace("/moderation");
+        return;
+      }
+
       // Pre-fill invite code if the member arrived via an invite link
       const pendingInvite = localStorage.getItem("pendingInviteCode");
       if (pendingInvite) {
@@ -569,6 +524,26 @@ export default function OnboardingPage() {
         localStorage.removeItem("aiesec_signup_name");
       }
 
+      // Signed up with EXPA: fill in what EXPA knows. (Missing before the EXPA
+      // migration runs, or for people who didn't use EXPA: nothing happens.)
+      const { data: expaData } = await supabase.rpc("expa_profile");
+      const xp = expaData && typeof expaData === "object" && "positions" in expaData ? expaData as ExpaProfile : null;
+      if (xp) {
+        setExpa(xp);
+        if (!signupName && xp.fullName) { setPiUserName(xp.fullName); setResUserName(xp.fullName); }
+        const xpCountry = existingProfile?.country_code ? null : countryFromMc(xp.mcName);
+        if (xpCountry) { setCountryCode(xpCountry); setCountryConfirmed(true); }
+        if (xp.lcName) setPiProjectName(lcDisplayName(xp.lcName));
+        if (!pendingInvite && isLcPresident(xp)) setRole("president");
+        if (!pendingInvite && xp.placement?.kind === "mc") setMcChosen(true);
+      }
+      try {
+        const missing = sessionStorage.getItem("expa_missing");
+        if (missing) { setExpaMissing(JSON.parse(missing)); sessionStorage.removeItem("expa_missing"); }
+        const none = sessionStorage.getItem("expa_none");
+        if (none !== null) { setExpaNone(none); sessionStorage.removeItem("expa_none"); }
+      } catch { /* storage blocked */ }
+
       setSessionReady(true);
     }
 
@@ -588,6 +563,7 @@ export default function OnboardingPage() {
   }, [countryCode]);
 
   function handleStep1Continue() {
+    if (mcChosen) { router.push("/mc"); return; }
     if (!role) return;
     setStep(2);
   }
@@ -702,6 +678,7 @@ export default function OnboardingPage() {
     // Await Supabase sync so the profile row exists before AppShell loads
     if (isSupabaseConfigured) {
       const syncErr = await syncOnboardingToSupabase({
+        avatarUrl: expa?.photoUrl ?? null,
         projectName, institution,
         userName, userRole,
         inviteCode: role === "president" ? generatedCode : undefined,
@@ -777,7 +754,8 @@ export default function OnboardingPage() {
       }
     }
 
-    router.push("/profile");
+    // "Go to my workspace": the LC's Dashboard.
+    router.push("/");
   }
 
   if (!sessionReady) return null;
@@ -791,6 +769,7 @@ export default function OnboardingPage() {
           <StepDots current={1} total={role === "president" ? CREATE_STEPS : JOIN_STEPS} />
 
           <div style={{ display: "flex", justifyContent: "center", marginBottom: 16 }}>
+            <BrandLogo size={40} />
           </div>
 
           <h1
@@ -817,15 +796,41 @@ export default function OnboardingPage() {
           >
             How would you like to start?
           </p>
+          {expa && (
+            <p role="status" style={{ fontSize: 13, color: "var(--color-body)", backgroundColor: "var(--color-navy-dim)", borderRadius: 8, padding: "10px 12px", margin: "-16px 0 24px", textAlign: "center" }}>
+              We filled in what we could from your EXPA profile{expa.lcName ? ` (${lcDisplayName(expa.lcName)})` : ""}. You can change anything.
+            </p>
+          )}
+          {expaNone !== null && (
+            <div role="status" style={{ fontSize: 13, color: "var(--color-body)", backgroundColor: "var(--color-navy-dim)", borderRadius: 8, padding: "10px 12px", margin: "-16px 0 24px", textAlign: "center", lineHeight: 1.5 }}>
+              EXPA doesn&apos;t show a position in an LC or MC for {expaNone ? <strong>{expaNone}</strong> : "this account"}. Signed in with the wrong EXPA account?{" "}
+              <button type="button" onClick={switchExpaAccount}
+                style={{ background: "none", border: "none", padding: 0, fontSize: 13, fontWeight: 600, color: "var(--color-navy)", textDecoration: "underline", cursor: "pointer" }}>
+                Use a different EXPA account
+              </button>
+              <span style={{ display: "block", fontSize: 12, color: "var(--color-secondary)", marginTop: 4 }}>
+                If EXPA signs you straight back in, sign out at expa.aiesec.org first, then try again.
+              </span>
+            </div>
+          )}
+          {expaMissing && (
+            <p role="status" style={{ fontSize: 13, color: "var(--color-body)", backgroundColor: "var(--color-navy-dim)", borderRadius: 8, padding: "10px 12px", margin: "-16px 0 24px", textAlign: "center" }}>
+              {expaMissing.kind === "mc"
+                ? `${expaMissing.name || "Your MC"} isn't on ${APP_NAME} yet. Once your MCP sets it up, sign in with EXPA again and you'll join it automatically.`
+                : `${lcDisplayName(expaMissing.name) || "Your LC"} isn't on ${APP_NAME} yet. Once your LCP signs in with EXPA and sets it up, sign in again and you'll join it automatically. Or join now with an invite code.`}
+            </p>
+          )}
 
           {/* Role cards */}
           <div style={{ display: "flex", gap: 16, flexWrap: "wrap" }}>
-            {(["president", "member"] as Role[]).map((r) => {
-              const selected = role === r;
+            {(["president", "member", "mc"] as const).map((r) => {
+              const selected = r === "mc" ? mcChosen : !mcChosen && role === r;
               return (
                 <button
                   key={r}
-                  onClick={() => setRole(r)}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => { if (r === "mc") { setMcChosen(true); } else { setMcChosen(false); setRole(r); } }}
                   style={{
                     flex: "1 1 200px",
                     minHeight: 140,
@@ -843,8 +848,10 @@ export default function OnboardingPage() {
                 >
                   {r === "president" ? (
                     <Users size={28} color="var(--color-navy)" />
-                  ) : (
+                  ) : r === "member" ? (
                     <BookOpen size={28} color="var(--color-navy)" />
+                  ) : (
+                    <Globe2 size={28} color="var(--color-navy)" />
                   )}
                   <span
                     style={{
@@ -856,7 +863,7 @@ export default function OnboardingPage() {
                       marginTop: 12,
                     }}
                   >
-                    {r === "president" ? "Create a Local Committee" : "Join an LC"}
+                    {r === "president" ? "Create a Local Committee" : r === "member" ? "Join an LC" : "I'm on the national team (MC)"}
                   </span>
                   <span
                     style={{
@@ -871,19 +878,18 @@ export default function OnboardingPage() {
                   >
                     {r === "president"
                       ? "I'm the LCP (or setting things up for them) and want a workspace for our LC."
-                      : "I've got an invite link or code from my LCP."}
+                      : r === "member"
+                        ? "I've got an invite link or code from my LCP."
+                        : "See every LC's numbers side by side. Set up your MC, or join with a code from your MCP."}
                   </span>
                 </button>
               );
             })}
           </div>
 
-          <NavButton large={isLarge} onClick={handleStep1Continue} disabled={!role}>
+          <NavButton large={isLarge} onClick={handleStep1Continue} disabled={!role && !mcChosen}>
             Continue
           </NavButton>
-          <p style={{ fontFamily: "var(--font-roboto)", fontSize: 13, color: "var(--color-secondary)", textAlign: "center", margin: "16px 0 0" }}>
-            On the national team (MC)? <a href="/mc" style={{ color: "var(--color-navy)", fontWeight: 600 }}>Go to the national view</a>
-          </p>
         </div>
       </div>
     );
@@ -915,7 +921,8 @@ export default function OnboardingPage() {
 
   if (step === 2 && role === "president") {
     const typed = piProjectName.trim().toLowerCase();
-    const existingLc = countryLcs.find((l) => l.name.trim().toLowerCase() === typed) ?? null;
+    // Same comparison as the database: case, accents and "AIESEC in" don't matter.
+    const existingLc = (typed && countryLcs.find((l) => lcNameKey(l.name) === lcNameKey(typed) && lcNameKey(typed) !== "")) || null;
     const lcSuggestions = typed ? countryLcs.filter((l) => l.name.toLowerCase().includes(typed) && l !== existingLc).slice(0, 5) : countryLcs.slice(0, 5);
     const canContinue =
       piProjectName.trim().length > 0 &&
@@ -1068,6 +1075,7 @@ export default function OnboardingPage() {
       return (
         <div style={PAGE_WRAP}>
           <div style={{ ...cardStyle(isLarge), textAlign: "center", padding: isLarge ? "72px 56px" : "56px 40px" }}>
+            <div style={{ display: "flex", justifyContent: "center" }}><BrandLogo size={36} /></div>
             <p style={{ fontFamily: "var(--font-lora)", fontWeight: 600, fontSize: 18, color: "var(--color-navy)", marginTop: 20, marginBottom: 0 }}>
               Joined! Setting up your workspace...
             </p>
@@ -1286,45 +1294,19 @@ export default function OnboardingPage() {
             )}
           </div>
 
-          <NavButton large={isLarge} onClick={() => setStep(5)}>
-            Continue
+          <NavButton large={isLarge} onClick={completeOnboarding} disabled={submitting}>
+            {submitting ? "Setting up your workspace…" : "Go to my workspace"}
           </NavButton>
+          {syncError && <p role="alert">{syncError}</p>}
 
           <button
-            onClick={() => setStep(5)}
+            onClick={completeOnboarding} disabled={submitting}
             style={{ display: "block", width: "100%", textAlign: "center", fontFamily: "var(--font-roboto)", fontWeight: 400, fontSize: 13, color: "var(--color-secondary)", background: "none", border: "none", cursor: "pointer", marginTop: 12, padding: 0, minHeight: 36 }}
             onMouseEnter={(e) => { (e.currentTarget as HTMLElement).style.textDecoration = "underline"; }}
             onMouseLeave={(e) => { (e.currentTarget as HTMLElement).style.textDecoration = "none"; }}
           >
             Skip for now
           </button>
-        </div>
-      </div>
-    );
-  }
-
-  // ── Step 5A: President wellbeing preview ──────────────────────────────────────────
-
-  if (step === 5 && role === "president") {
-    return (
-      <div style={PAGE_WRAP}>
-        <div style={cardStyle(isLarge)}>
-          <BackButton onClick={() => setStep(4)} />
-          <StepDots current={6} total={CREATE_STEPS} />
-          <SectionTitle
-            large={isLarge}
-            title="Team wellbeing check-ins"
-            subtitle="Here's what your team will see each week."
-          />
-          <WellbeingPreview role="president" />
-          <NavButton large={isLarge} onClick={completeOnboarding} disabled={submitting}>
-            {submitting ? "Setting up your workspace…" : "Go to my workspace"}
-          </NavButton>
-          {syncError && (
-            <p role="alert" style={{ fontFamily: "var(--font-roboto)", fontSize: 13, color: "#C0392B", marginTop: 10, textAlign: "center" }}>
-              {syncError}
-            </p>
-          )}
         </div>
       </div>
     );
@@ -1401,36 +1383,10 @@ export default function OnboardingPage() {
             showDetectedBanner
             hideWorkingHours
           />
-          <NavButton large={isLarge} onClick={() => setStep(5)}>
-            Continue
-          </NavButton>
-        </div>
-      </div>
-    );
-  }
-
-  // ── Member step 5: wellbeing preview ──────────────────────────────────
-
-  if (step === 5 && role === "member") {
-    return (
-      <div style={PAGE_WRAP}>
-        <div style={cardStyle(isLarge)}>
-          <BackButton onClick={() => setStep(4)} />
-          <StepDots current={6} total={JOIN_STEPS} />
-          <SectionTitle
-            large={isLarge}
-            title="Check-ins"
-            subtitle="A quick preview of what to expect every two weeks."
-          />
-          <WellbeingPreview role="member" />
           <NavButton large={isLarge} onClick={completeOnboarding} disabled={submitting}>
             {submitting ? "Setting up your workspace…" : "Go to my workspace"}
           </NavButton>
-          {syncError && (
-            <p role="alert" style={{ fontFamily: "var(--font-roboto)", fontSize: 13, color: "#C0392B", marginTop: 10, textAlign: "center" }}>
-              {syncError}
-            </p>
-          )}
+          {syncError && <p role="alert">{syncError}</p>}
         </div>
       </div>
     );

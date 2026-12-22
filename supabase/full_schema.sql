@@ -8390,3 +8390,2860 @@ create policy "chat_messages_member_insert"
 
 notify pgrst, 'reload schema';
 
+-- ════════════════════════════════════════════════════════════════════════════
+-- 20261107004_expa.sql
+-- ════════════════════════════════════════════════════════════════════════════
+-- Migration 063: connect EXPA (AIESEC's GIS) and sync applications.
+--
+-- A member connects their EXPA account once (OAuth with auth.aiesec.org). The
+-- server keeps their tokens in expa_connections, which no one reads through
+-- the API, and uses them to read applications of their home LC from the GIS
+-- GraphQL API. The applications go into the pipeline through import_exchanges,
+-- run as that member, so the usual department rules decide what they can add.
+--
+--   expa_connections    one row per member: tokens, their EXPA name and home LC.
+--   expa_oauth_states   the random "state" of a connect or sign-in in
+--                       progress, so the callback knows who started it and
+--                       why (kept 10 minutes).
+--   expa_status()       for the app: am I connected, as whom, last sync.
+--   expa_profile()      my EXPA name, photo, LC, entity and positions, so
+--                       onboarding can fill them in.
+--   disconnect_expa()   forget my tokens.
+--   auth_user_id_by_email(email)  server only: is there already an account
+--                       with this email? "Continue with EXPA" signs into an
+--                       account linked to that EXPA person, or creates a new
+--                       one; it never takes over an existing account by email.
+
+create table if not exists expa_connections (
+  user_id         uuid primary key references auth.users(id) on delete cascade,
+  expa_person_id  text,
+  expa_name       text,
+  home_lc_id      text,
+  home_lc_name    text,
+  access_token    text not null,
+  refresh_token   text,
+  expires_at      timestamptz,
+  connected_at    timestamptz not null default now(),
+  updated_at      timestamptz not null default now(),
+  last_synced_at  timestamptz,
+  -- Name, photo, LC, entity and positions from EXPA, for filling in onboarding.
+  profile         jsonb not null default '{}'::jsonb
+);
+
+alter table expa_connections add column if not exists profile jsonb not null default '{}'::jsonb;
+
+-- One app account per EXPA person.
+create unique index if not exists expa_connections_person_idx on expa_connections (expa_person_id);
+
+alter table expa_connections enable row level security;   -- no policies: service role only
+revoke all on expa_connections from anon, authenticated;
+-- Granted explicitly: projects where new tables aren't exposed automatically
+-- would otherwise refuse the server too ("permission denied for table …").
+grant select, insert, update, delete on expa_connections to service_role;
+
+create table if not exists expa_oauth_states (
+  state       text primary key check (length(state) >= 32),
+  purpose     text not null default 'connect' check (purpose in ('connect', 'login')),
+  user_id     uuid references auth.users(id) on delete cascade,     -- who is connecting; none for a sign-in
+  created_at  timestamptz not null default now(),
+  check (purpose = 'login' or user_id is not null)
+);
+
+alter table expa_oauth_states enable row level security;  -- no policies: service role only
+revoke all on expa_oauth_states from anon, authenticated;
+grant select, insert, update, delete on expa_oauth_states to service_role;
+
+create or replace function expa_status()
+returns table (connected_at timestamptz, expa_name text, home_lc_name text, last_synced_at timestamptz)
+language sql
+security definer
+stable
+set search_path = public
+as $$
+  select connected_at, expa_name, home_lc_name, last_synced_at from expa_connections where user_id = auth.uid();
+$$;
+
+create or replace function disconnect_expa()
+returns void
+language sql
+security definer
+set search_path = public
+as $$
+  delete from expa_connections where user_id = auth.uid();
+$$;
+
+-- Your own EXPA profile details (no tokens), for onboarding.
+create or replace function expa_profile()
+returns jsonb
+language sql
+security definer
+stable
+set search_path = public
+as $$
+  select profile from expa_connections where user_id = auth.uid();
+$$;
+
+revoke execute on function expa_profile() from public, anon;
+grant  execute on function expa_profile() to authenticated;
+
+create or replace function auth_user_id_by_email(p_email text)
+returns uuid
+language sql
+security definer
+stable
+set search_path = public
+as $$
+  select id from auth.users where lower(email) = lower(trim(p_email)) limit 1;
+$$;
+
+revoke execute on function auth_user_id_by_email(text) from public, anon, authenticated;
+grant  execute on function auth_user_id_by_email(text) to service_role;
+
+revoke execute on function expa_status()     from public, anon;
+revoke execute on function disconnect_expa() from public, anon;
+grant  execute on function expa_status()     to authenticated;
+grant  execute on function disconnect_expa() to authenticated;
+
+notify pgrst, 'reload schema';
+
+-- ════════════════════════════════════════════════════════════════════════════
+-- 20261108001_mc_setup.sql
+-- ════════════════════════════════════════════════════════════════════════════
+-- Migration 064: setting up an MC, harder to get wrong.
+--
+-- 1. mcs.country_code: the MC's country, picked when the MCP creates it, so the
+--    national view can list LCs on the app in that country that haven't
+--    linked yet (lcs_in_country gives names only).
+-- 2. Names: an MC name is 1-80 characters.
+-- 3. Codes: the two codes are easy to mix up. Typing the LC code where the
+--    member code goes (or the other way round) now says which code it was.
+--
+-- Grants are written out: some projects don't expose new objects automatically.
+
+alter table mcs add column if not exists country_code text;
+alter table mcs drop constraint if exists mcs_country_code_check;
+alter table mcs add constraint mcs_country_code_check check (country_code is null or country_code ~ '^[A-Z]{2}$');
+alter table mcs drop constraint if exists mcs_name_length;
+alter table mcs add constraint mcs_name_length check (length(trim(name)) between 1 and 80) not valid;
+
+drop function if exists create_mc(text);
+create or replace function create_mc(p_name text, p_country text default null)
+returns uuid
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare v_id uuid;
+begin
+  if auth.uid() is null then raise exception 'Not signed in'; end if;
+  if length(trim(coalesce(p_name, ''))) = 0 then raise exception 'Give the MC a name'; end if;
+  if length(trim(p_name)) > 80 then raise exception 'Keep the MC name under 80 characters'; end if;
+  insert into mcs (name, country_code, created_by)
+  values (trim(p_name), nullif(upper(trim(coalesce(p_country, ''))), ''), auth.uid())
+  returning id into v_id;
+  insert into mc_members (mc_id, user_id, role) values (v_id, auth.uid(), 'mcp');
+  return v_id;
+end;
+$$;
+
+create or replace function join_mc(p_code text)
+returns uuid
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare v_id uuid;
+begin
+  if auth.uid() is null then raise exception 'Not signed in'; end if;
+  select id into v_id from mcs where member_code = upper(trim(p_code));
+  if v_id is null then
+    if exists (select 1 from mcs where lc_code = upper(trim(p_code))) then
+      raise exception 'That is an LC code: it is for LC presidents to link their LC. To join the MC, ask your MCP for the member code.';
+    end if;
+    raise exception 'No MC has that member code. Check it with your MCP.';
+  end if;
+  insert into mc_members (mc_id, user_id) values (v_id, auth.uid()) on conflict do nothing;
+  return v_id;
+end;
+$$;
+
+create or replace function link_lc_to_mc(p_project_id uuid, p_lc_code text)
+returns text
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare v_mc mcs%rowtype;
+begin
+  if not is_lc_president(p_project_id) then
+    raise exception 'Only the LC president can link the LC to an MC';
+  end if;
+  if p_lc_code is null or trim(p_lc_code) = '' then
+    update projects set mc_id = null where id = p_project_id;
+    return null;
+  end if;
+  select * into v_mc from mcs where lc_code = upper(trim(p_lc_code));
+  if not found then
+    if exists (select 1 from mcs where member_code = upper(trim(p_lc_code))) then
+      raise exception 'That is the MC''s member code, for people on the national team. Ask your MC for the LC code.';
+    end if;
+    raise exception 'No MC has that LC code. Check it with your MC.';
+  end if;
+  update projects set mc_id = v_mc.id where id = p_project_id;
+  return v_mc.name;
+end;
+$$;
+
+-- The MC's linked LCs by name, for "not linked yet" (MC members only).
+create or replace function mc_linked_lcs(p_mc_id uuid)
+returns table (id uuid, name text)
+language sql
+security definer
+stable
+set search_path = public
+as $$
+  select p.id, p.name from projects p
+  where p.mc_id = p_mc_id and is_mc_member(p_mc_id)
+  order by p.name;
+$$;
+
+revoke execute on function create_mc(text, text)       from public, anon;
+revoke execute on function join_mc(text)               from public, anon;
+revoke execute on function link_lc_to_mc(uuid, text)   from public, anon;
+revoke execute on function mc_linked_lcs(uuid)         from public, anon;
+grant  execute on function create_mc(text, text)       to authenticated;
+grant  execute on function join_mc(text)               to authenticated;
+grant  execute on function link_lc_to_mc(uuid, text)   to authenticated;
+grant  execute on function mc_linked_lcs(uuid)         to authenticated;
+
+notify pgrst, 'reload schema';
+
+-- ════════════════════════════════════════════════════════════════════════════
+-- 20261108002_lc_country_backfill.sql
+-- ════════════════════════════════════════════════════════════════════════════
+-- Migration 065: give LCs without a country their president's.
+--
+-- An LC got its country when it was created with one, or when its president
+-- answered the one-time country question. A president who already had a
+-- country on their profile was never asked, so their LC stayed without one and
+-- didn't appear in its MC's "not linked yet" list. Fill those from the
+-- president's profile (the currency follows, through the trigger from
+-- migration 061). Presidents can change it in Settings > LC & departments.
+
+update projects p
+set country_code = up.country_code
+from team_members tm
+join user_profiles up on up.id = tm.user_id
+where tm.project_id = p.id
+  and tm.role = 'president'
+  and p.country_code is null
+  and up.country_code is not null
+  and not coalesce(p.is_demo, false);
+
+-- ════════════════════════════════════════════════════════════════════════════
+-- 20261108003_one_mc_per_country.sql
+-- ════════════════════════════════════════════════════════════════════════════
+-- Migration 066: no duplicate MCs or LCs.
+--
+-- 1. One MC per country. An MC's country is its key: a unique index (even a bug
+--    can't make two), and creating an MC needs one. The app names it "AIESEC
+--    in <country>". mc_in_country() lets the setup screen say "AIESEC in
+--    Portugal is already set up: ask your MCP for the member code" before
+--    anyone clicks Create.
+-- 2. One LC per name within a country. A new LC (or a rename) whose name
+--    matches another LC in the same country is refused, ignoring case, accents,
+--    punctuation and filler words ("AIESEC in Lisbon" = "aiesec Lisbon").
+--    Different spellings ("Lisboa") still get through; picking from EXPA's
+--    LC list would close that. Demo LCs are left out. Existing duplicates
+--    aren't touched: only new names are checked.
+--
+-- Grants are written out: some projects don't expose new objects automatically.
+
+-- ── 1. MCs ───────────────────────────────────────────────────────────────────
+
+do $$
+begin
+  if exists (select 1 from mcs where country_code is not null group by country_code having count(*) > 1) then
+    raise exception 'Two MCs share a country. Delete or merge one first; to see them: select country_code, array_agg(name) from mcs group by 1 having count(*) > 1;';
+  end if;
+end $$;
+
+create unique index if not exists mcs_one_per_country on mcs (country_code) where country_code is not null;
+
+-- The MC already set up in a country (its name), or null.
+create or replace function mc_in_country(p_country text)
+returns text
+language sql
+security definer
+stable
+set search_path = public
+as $$
+  select name from mcs where country_code = upper(trim(p_country));
+$$;
+
+create or replace function create_mc(p_name text, p_country text default null)
+returns uuid
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_id      uuid;
+  v_country text := nullif(upper(trim(coalesce(p_country, ''))), '');
+  v_taken   text;
+begin
+  if auth.uid() is null then raise exception 'Not signed in'; end if;
+  if v_country is null then raise exception 'Pick your MC''s country'; end if;
+  if length(trim(coalesce(p_name, ''))) = 0 then raise exception 'Give the MC a name'; end if;
+  if length(trim(p_name)) > 80 then raise exception 'Keep the MC name under 80 characters'; end if;
+  select name into v_taken from mcs where country_code = v_country;
+  if v_taken is not null then
+    raise exception '% is already set up. Ask your MCP for the member code to join it.', v_taken;
+  end if;
+  begin
+    insert into mcs (name, country_code, created_by) values (trim(p_name), v_country, auth.uid()) returning id into v_id;
+  exception when unique_violation then
+    -- Someone set it up at the same moment.
+    raise exception '% is already set up. Ask your MCP for the member code to join it.', (select name from mcs where country_code = v_country);
+  end;
+  insert into mc_members (mc_id, user_id, role) values (v_id, auth.uid(), 'mcp');
+  return v_id;
+end;
+$$;
+
+revoke execute on function mc_in_country(text)    from public, anon;
+revoke execute on function create_mc(text, text)  from public, anon;
+grant  execute on function mc_in_country(text)    to authenticated;
+grant  execute on function create_mc(text, text)  to authenticated;
+
+-- ── 2. LCs ───────────────────────────────────────────────────────────────────
+
+-- "AIESEC in Lisbón!" → "lisbon": what two LC names are compared by.
+create or replace function lc_name_key(p_name text)
+returns text
+language sql
+immutable
+set search_path = public
+as $$
+  select regexp_replace(
+           regexp_replace(
+             translate(lower(coalesce(p_name, '')), 'áàâãäåéèêëíìîïóòôõöúùûüçñ', 'aaaaaaeeeeiiiiooooouuuucn'),
+             '\m(aiesec|in|at|en|em|de|del|da|do|of|the|lc)\M', '', 'g'),
+           '[^a-z0-9]+', '', 'g');
+$$;
+
+create or replace function _projects_unique_lc_name()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare v_other text;
+begin
+  if new.country_code is null or coalesce(new.is_demo, false) or lc_name_key(new.name) = '' then
+    return new;
+  end if;
+  if tg_op = 'UPDATE'
+     and lc_name_key(new.name) = lc_name_key(old.name)
+     and new.country_code is not distinct from old.country_code then
+    return new;
+  end if;
+  select p.name into v_other
+  from projects p
+  where p.id <> new.id
+    and p.country_code = new.country_code
+    and not coalesce(p.is_demo, false)
+    and lc_name_key(p.name) = lc_name_key(new.name)
+  limit 1;
+  if v_other is not null then
+    raise exception '% is already set up. Ask its LCP for an invite to join it.', v_other;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_projects_unique_lc_name on projects;
+create trigger trg_projects_unique_lc_name
+  before insert or update of name, country_code on projects
+  for each row execute function _projects_unique_lc_name();
+
+notify pgrst, 'reload schema';
+
+-- ════════════════════════════════════════════════════════════════════════════
+-- 20261108004_mc_handover.sql
+-- ════════════════════════════════════════════════════════════════════════════
+-- Migration 067: handing the MC over to the next MCP.
+--
+-- MCPs change every term. Until now the MC belonged to whoever created it,
+-- forever. Now:
+--
+--   1. The next MCP joins the MC with the member code, like anyone on the team.
+--   2. The current MCP picks them in the team list ("Make MCP"):
+--      offer_mcp_handover() stores the offer on the MC (mcs.handover_to).
+--   3. The next MCP accepts (accept_mcp_handover). They become the MCP; the old
+--      MCP stays on the MC as a member, so they can help with the transition,
+--      and leaves whenever they like. Either side can cancel before that.
+--
+-- Also:
+--   mc_team()                  the people on the MC, with names, for MC members.
+--   new_mc_member_code()       the MCP gives the MC a new member code, so last
+--                              term's team can't rejoin with the old one.
+--   mc_members_keep_an_mcp     an MC can never be left without an MCP: the MCP
+--                              can't leave or be demoted until they hand over.
+--                              (Deleting the whole MC still works.)
+--
+-- Grants are written out: some projects don't expose new objects automatically.
+
+alter table mcs add column if not exists handover_to uuid references auth.users(id) on delete set null;
+alter table mcs add column if not exists handover_offered_at timestamptz;
+
+-- ── Who's on the MC ──────────────────────────────────────────────────────────
+
+create or replace function mc_team(p_mc_id uuid)
+returns table (user_id uuid, name text, role text, joined_at timestamptz, is_me boolean, handover_pending boolean)
+language sql
+security definer
+stable
+set search_path = public
+as $$
+  select m.user_id,
+         coalesce(nullif(trim(up.name), ''), 'Unnamed'),
+         m.role,
+         m.joined_at,
+         m.user_id = auth.uid(),
+         coalesce(mc.handover_to = m.user_id, false)
+  from mc_members m
+  join mcs mc on mc.id = m.mc_id
+  left join user_profiles up on up.id = m.user_id
+  where m.mc_id = p_mc_id and is_mc_member(p_mc_id)
+  order by (m.role = 'mcp') desc, lower(coalesce(up.name, '')), m.joined_at;
+$$;
+
+-- ── Handover ─────────────────────────────────────────────────────────────────
+
+create or replace function offer_mcp_handover(p_mc_id uuid, p_to uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if not is_mcp(p_mc_id) then
+    raise exception 'Only the MCP can hand the MC over.';
+  end if;
+  if p_to = auth.uid() then
+    raise exception 'You are already the MCP.';
+  end if;
+  if not exists (select 1 from mc_members where mc_id = p_mc_id and user_id = p_to) then
+    raise exception 'They need to join the MC with the member code first.';
+  end if;
+  update mcs set handover_to = p_to, handover_offered_at = now() where id = p_mc_id;
+end;
+$$;
+
+-- The MCP takes the offer back, or the person it was offered to declines.
+create or replace function cancel_mcp_handover(p_mc_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if not (is_mcp(p_mc_id) or exists (select 1 from mcs where id = p_mc_id and handover_to = auth.uid())) then
+    raise exception 'Only the MCP, or the person it was offered to, can cancel the handover.';
+  end if;
+  update mcs set handover_to = null, handover_offered_at = null where id = p_mc_id;
+end;
+$$;
+
+create or replace function accept_mcp_handover(p_mc_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare v_to uuid;
+begin
+  if auth.uid() is null then raise exception 'Not signed in'; end if;
+  select handover_to into v_to from mcs where id = p_mc_id for update;
+  if v_to is distinct from auth.uid() then
+    raise exception 'There is no handover waiting for you. Ask the MCP to choose you again.';
+  end if;
+  if not exists (select 1 from mc_members where mc_id = p_mc_id and user_id = auth.uid()) then
+    raise exception 'You are no longer on this MC. Join again with the member code.';
+  end if;
+  -- Promote first, then step the old MCP down, so the MC always has an MCP.
+  update mc_members set role = 'mcp' where mc_id = p_mc_id and user_id = auth.uid();
+  update mc_members set role = 'member' where mc_id = p_mc_id and user_id <> auth.uid() and role = 'mcp';
+  update mcs set handover_to = null, handover_offered_at = null where id = p_mc_id;
+end;
+$$;
+
+-- ── New member code ──────────────────────────────────────────────────────────
+
+create or replace function new_mc_member_code(p_mc_id uuid)
+returns text
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare v_code text;
+begin
+  if not is_mcp(p_mc_id) then
+    raise exception 'Only the MCP can change the member code.';
+  end if;
+  loop
+    v_code := upper(substr(md5(gen_random_uuid()::text), 1, 8));
+    exit when not exists (select 1 from mcs where member_code = v_code or lc_code = v_code);
+  end loop;
+  update mcs set member_code = v_code where id = p_mc_id;
+  return v_code;
+end;
+$$;
+
+-- ── An MC always has an MCP ──────────────────────────────────────────────────
+
+create or replace function mc_members_keep_an_mcp()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if old.role = 'mcp'
+     and (tg_op = 'DELETE' or new.role <> 'mcp')
+     and exists (select 1 from mcs where id = old.mc_id)         -- not when the whole MC is deleted
+     and not exists (select 1 from mc_members where mc_id = old.mc_id and role = 'mcp' and user_id <> old.user_id)
+  then
+    raise exception 'The MC needs an MCP. Hand it over to someone on the team before you leave.';
+  end if;
+  if tg_op = 'DELETE' then
+    -- Someone who leaves can't accept a handover any more.
+    update mcs set handover_to = null, handover_offered_at = null where id = old.mc_id and handover_to = old.user_id;
+    return old;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists mc_members_keep_an_mcp on mc_members;
+create trigger mc_members_keep_an_mcp
+  before update or delete on mc_members
+  for each row execute function mc_members_keep_an_mcp();
+
+revoke execute on function mc_team(uuid)                   from public, anon;
+revoke execute on function offer_mcp_handover(uuid, uuid)  from public, anon;
+revoke execute on function cancel_mcp_handover(uuid)       from public, anon;
+revoke execute on function accept_mcp_handover(uuid)       from public, anon;
+revoke execute on function new_mc_member_code(uuid)        from public, anon;
+grant  execute on function mc_team(uuid)                   to authenticated;
+grant  execute on function offer_mcp_handover(uuid, uuid)  to authenticated;
+grant  execute on function cancel_mcp_handover(uuid)       to authenticated;
+grant  execute on function accept_mcp_handover(uuid)       to authenticated;
+grant  execute on function new_mc_member_code(uuid)        to authenticated;
+
+notify pgrst, 'reload schema';
+
+-- ════════════════════════════════════════════════════════════════════════════
+-- 20261108005_lc_name_matching.sql
+-- ════════════════════════════════════════════════════════════════════════════
+-- Migration 068: LC name matching for every alphabet, and no race.
+--
+-- 1. lc_name_key() knew only Western European accents, so "Eskişehir" and
+--    "Eskisehir" were different LCs, and names in other scripts were dropped
+--    entirely. Now: lower case, decompose (NFD) and drop every accent mark,
+--    map the letters that don't decompose (ı ł ø æ œ ß đ ð þ ħ), drop filler
+--    words, and keep letters and digits of any script ("Москва" stays).
+--    Mirrored by lcNameKey() in src/lib/lcNames.ts; a test checks they agree.
+-- 2. Two people creating the same LC at the same moment could both get past
+--    the check. The trigger now takes a lock per country and name first, so
+--    the second waits, then sees the first and is refused.
+--
+-- (Migration 20261108004 is left for the MC handover.)
+
+create or replace function lc_name_key(p_name text)
+returns text
+language sql
+immutable
+set search_path = public
+as $$
+  select regexp_replace(
+           regexp_replace(
+             replace(replace(replace(replace(
+               translate(
+                 regexp_replace(normalize(lower(coalesce(p_name, '')), NFD), '[\u0300-\u036f]', '', 'g'),
+                 'ıłøđðħŀ', 'iloddhl'),
+               'æ', 'ae'), 'œ', 'oe'), 'ß', 'ss'), 'þ', 'th'),
+             '\m(aiesec|in|at|en|em|de|del|da|do|of|the|lc)\M', '', 'g'),
+           '[^[:alnum:]]+', '', 'g');
+$$;
+
+create or replace function _projects_unique_lc_name()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_key   text;
+  v_other text;
+begin
+  v_key := lc_name_key(new.name);
+  if new.country_code is null or coalesce(new.is_demo, false) or v_key = '' then
+    return new;
+  end if;
+  if tg_op = 'UPDATE'
+     and v_key = lc_name_key(old.name)
+     and new.country_code is not distinct from old.country_code then
+    return new;
+  end if;
+  -- One at a time per country and name, until this transaction ends: a second
+  -- identical LC created at the same moment waits here, then finds this one.
+  perform pg_advisory_xact_lock(hashtextextended('lc:' || new.country_code || ':' || v_key, 0));
+  select p.name into v_other
+  from projects p
+  where p.id <> new.id
+    and p.country_code = new.country_code
+    and not coalesce(p.is_demo, false)
+    and lc_name_key(p.name) = v_key
+  limit 1;
+  if v_other is not null then
+    raise exception '% is already set up. Ask its LCP for an invite to join it.', v_other;
+  end if;
+  return new;
+end;
+$$;
+
+notify pgrst, 'reload schema';
+
+-- ════════════════════════════════════════════════════════════════════════════
+-- 20261108006_mc_goals.sql
+-- ════════════════════════════════════════════════════════════════════════════
+-- Migration 069: targets per LC, and the signals behind "Needs attention".
+--
+--   mc_term_start(mc)   the MC's current term start (its term_start, or the
+--                       latest 1 February), the same rule as mc_dashboard().
+--   mc_lc_targets       what the MC expects from each LC this term, per product
+--                       and metric (approved / realized). MC members read and
+--                       set them; an LC's president reads their own LC's.
+--   mc_lc_health(mc)    per linked LC, counts and dates only (never names):
+--                       last approval, approvals in the last 30 days, approved
+--                       exchanges waiting 60+ days to realize, last pipeline
+--                       change, how many exchanges came from EXPA, and the last
+--                       EXPA sync by anyone in the LC.
+--
+-- Grants are written out: some projects don't expose new objects automatically.
+
+create or replace function mc_term_start(p_mc_id uuid)
+returns date
+language sql
+security definer
+stable
+set search_path = public
+as $$
+  select coalesce(term_start,
+           case when current_date >= make_date(extract(year from current_date)::int, 2, 1)
+                then make_date(extract(year from current_date)::int, 2, 1)
+                else make_date(extract(year from current_date)::int - 1, 2, 1) end)
+  from mcs where id = p_mc_id;
+$$;
+
+create table if not exists mc_lc_targets (
+  mc_id      uuid not null references mcs(id) on delete cascade,
+  project_id uuid not null references projects(id) on delete cascade,
+  product    text not null check (product in ('ogv', 'ogta', 'ogte', 'igv', 'igta', 'igte')),
+  metric     text not null check (metric in ('approved', 'realized')),
+  term_start date not null,
+  target     integer not null check (target between 0 and 100000),
+  updated_by uuid references auth.users(id) on delete set null default auth.uid(),
+  updated_at timestamptz not null default now(),
+  primary key (mc_id, project_id, product, metric, term_start)
+);
+
+alter table mc_lc_targets enable row level security;
+grant select, insert, update, delete on mc_lc_targets to authenticated;
+grant select, insert, update, delete on mc_lc_targets to service_role;
+
+drop policy if exists "mc members and the lc's president read targets" on mc_lc_targets;
+create policy "mc members and the lc's president read targets" on mc_lc_targets
+  for select using (is_mc_member(mc_id) or is_lc_president(project_id));
+
+-- Is the LC linked to this MC? (MC members can't read projects themselves.)
+create or replace function lc_in_mc(p_project_id uuid, p_mc_id uuid)
+returns boolean
+language sql
+security definer
+stable
+set search_path = public
+as $$
+  select exists (select 1 from projects where id = p_project_id and mc_id = p_mc_id);
+$$;
+revoke execute on function lc_in_mc(uuid, uuid) from public, anon;
+grant  execute on function lc_in_mc(uuid, uuid) to authenticated;
+
+-- Only for LCs linked to the MC.
+drop policy if exists "mc members set targets for linked lcs" on mc_lc_targets;
+create policy "mc members set targets for linked lcs" on mc_lc_targets
+  for insert with check (is_mc_member(mc_id) and lc_in_mc(project_id, mc_id));
+
+drop policy if exists "mc members change targets" on mc_lc_targets;
+create policy "mc members change targets" on mc_lc_targets
+  for update using (is_mc_member(mc_id))
+  with check (is_mc_member(mc_id) and lc_in_mc(project_id, mc_id));
+
+drop policy if exists "mc members remove targets" on mc_lc_targets;
+create policy "mc members remove targets" on mc_lc_targets
+  for delete using (is_mc_member(mc_id));
+
+create or replace function mc_lc_health(p_mc_id uuid)
+returns table (
+  project_id uuid, last_approved date, approved_30d integer, stuck_approved integer,
+  last_activity timestamptz, from_expa integer, total integer, last_expa_sync timestamptz
+)
+language plpgsql
+security definer
+stable
+set search_path = public
+as $$
+#variable_conflict use_column
+begin
+  if not is_mc_member(p_mc_id) then
+    return;
+  end if;
+  return query
+  select p.id,
+         (select max(e.approved_at) from exchanges e where e.project_id = p.id),
+         (select count(*)::int from exchanges e where e.project_id = p.id and e.approved_at > current_date - 30),
+         (select count(*)::int from exchanges e where e.project_id = p.id and e.stage = 'approved' and e.approved_at <= current_date - 60),
+         (select max(e.updated_at) from exchanges e where e.project_id = p.id),
+         (select count(*)::int from exchanges e where e.project_id = p.id and e.expa_id is not null),
+         (select count(*)::int from exchanges e where e.project_id = p.id),
+         (select max(ec.last_synced_at) from expa_connections ec join team_members tm on tm.user_id = ec.user_id where tm.project_id = p.id)
+  from projects p
+  where p.mc_id = p_mc_id
+  order by p.name;
+end;
+$$;
+
+revoke execute on function mc_term_start(uuid) from public, anon;
+revoke execute on function mc_lc_health(uuid)  from public, anon;
+grant  execute on function mc_term_start(uuid) to authenticated;
+grant  execute on function mc_lc_health(uuid)  to authenticated;
+
+notify pgrst, 'reload schema';
+
+-- ════════════════════════════════════════════════════════════════════════════
+-- 20261108007_mc_insights.sql
+-- ════════════════════════════════════════════════════════════════════════════
+-- Migration 070: trends, funnel and LC health the MC can't get from EXPA.
+--
+-- mc_lc_insights(mc), per linked LC, counts only (never names), MC members only:
+--   weekly            approvals in each of the last 12 weeks, oldest first
+--   last_term_to_date approvals in last term up to the same point in it
+--   applied … completed  this term's funnel, by the date each stage was reached
+--   members, joined_term, term_ended   team size, joined this term, and still
+--                     listed although their term has ended
+--   active_14d        members who opened the app in the last 14 days
+--   handover_due, handover_written    notes expected (each department with a
+--                     VP, plus the LC-wide one) and written this term
+--   recruits_term, recruits_joined    recruitment this term
+--
+-- Grants are written out: some projects don't expose new objects automatically.
+
+create or replace function mc_lc_insights(p_mc_id uuid)
+returns table (
+  project_id uuid, weekly integer[], last_term_to_date integer,
+  applied integer, accepted integer, approved integer, realized integer, completed integer,
+  members integer, joined_term integer, term_ended integer, active_14d integer,
+  handover_due integer, handover_written integer, recruits_term integer, recruits_joined integer
+)
+language plpgsql
+security definer
+stable
+set search_path = public
+as $$
+#variable_conflict use_column
+declare
+  v_from      date;
+  v_elapsed   integer;
+  v_last_from date;
+begin
+  if not is_mc_member(p_mc_id) then
+    return;
+  end if;
+  v_from      := mc_term_start(p_mc_id);
+  v_elapsed   := current_date - v_from;
+  v_last_from := (v_from - interval '1 year')::date;
+
+  return query
+  select p.id,
+         array(select (select count(*)::int from exchanges e
+                       where e.project_id = p.id
+                         and e.approved_at >  current_date - (w * 7)
+                         and e.approved_at <= current_date - ((w - 1) * 7))
+               from generate_series(12, 1, -1) as w),
+         (select count(*)::int from exchanges e where e.project_id = p.id
+            and e.approved_at >= v_last_from and e.approved_at <= v_last_from + v_elapsed),
+         (select count(*)::int from exchanges e where e.project_id = p.id and e.applied_at   >= v_from),
+         (select count(*)::int from exchanges e where e.project_id = p.id and e.accepted_at  >= v_from),
+         (select count(*)::int from exchanges e where e.project_id = p.id and e.approved_at  >= v_from),
+         (select count(*)::int from exchanges e where e.project_id = p.id and e.realized_at  >= v_from),
+         (select count(*)::int from exchanges e where e.project_id = p.id and e.completed_at >= v_from),
+         (select count(*)::int from team_members tm where tm.project_id = p.id),
+         (select count(*)::int from team_members tm where tm.project_id = p.id and tm.joined_at >= v_from),
+         (select count(*)::int from team_members tm where tm.project_id = p.id and tm.term_end < current_date),
+         (select count(*)::int from team_members tm join user_profiles up on up.id = tm.user_id
+            where tm.project_id = p.id and up.last_seen_at > now() - interval '14 days'),
+         (select count(*)::int + 1 from departments d where d.project_id = p.id and d.vp_user_id is not null),
+         (select count(*)::int from handover_notes h
+            where h.project_id = p.id and h.updated_at >= v_from and length(trim(h.body)) > 0
+              and (h.department_id is null
+                   or h.department_id in (select d.id from departments d where d.project_id = p.id and d.vp_user_id is not null))),
+         (select count(*)::int from recruits r where r.project_id = p.id and r.applied_on >= v_from),
+         (select count(*)::int from recruits r where r.project_id = p.id and r.applied_on >= v_from and r.stage = 'joined')
+  from projects p
+  where p.mc_id = p_mc_id
+  order by p.name;
+end;
+$$;
+
+revoke execute on function mc_lc_insights(uuid) from public, anon;
+grant  execute on function mc_lc_insights(uuid) to authenticated;
+
+notify pgrst, 'reload schema';
+
+-- ════════════════════════════════════════════════════════════════════════════
+-- 20261108008_mc_messages.sql
+-- ════════════════════════════════════════════════════════════════════════════
+-- Migration 071: the MC reaches its LCs.
+--
+--   mc_messages        an announcement from the MC to every linked LC, or to
+--                      one LC (project_id); kind 'nudge' is the "please update
+--                      your numbers" sent from Needs attention. MC members
+--                      write and read them; members of the LCs they're for
+--                      read them on their dashboard.
+--   lc_national(lc)    for an LC's members: its MC (id, name) and the MC's
+--                      term start, so the dashboard can show national targets.
+--   mc_lc_targets      now also readable by the LC's VPs (was: president), so
+--                      they see the targets for their products.
+--
+-- Grants are written out: some projects don't expose new objects automatically.
+
+create table if not exists mc_messages (
+  id         uuid primary key default gen_random_uuid(),
+  mc_id      uuid not null references mcs(id) on delete cascade,
+  project_id uuid references projects(id) on delete cascade,      -- null = every linked LC
+  kind       text not null default 'announcement' check (kind in ('announcement', 'nudge')),
+  body       text not null check (length(trim(body)) between 1 and 2000),
+  created_by uuid references auth.users(id) on delete set null default auth.uid(),
+  created_at timestamptz not null default now()
+);
+
+create index if not exists mc_messages_mc_idx on mc_messages (mc_id, created_at desc);
+
+-- Is the caller in an LC this MC message is for?
+create or replace function in_lc_of_mc(p_mc_id uuid, p_project_id uuid)
+returns boolean
+language sql
+security definer
+stable
+set search_path = public
+as $$
+  select exists (
+    select 1 from team_members tm join projects p on p.id = tm.project_id
+    where tm.user_id = auth.uid() and p.mc_id = p_mc_id and (p_project_id is null or p.id = p_project_id)
+  );
+$$;
+
+alter table mc_messages enable row level security;
+grant select, insert, delete on mc_messages to authenticated;
+grant select, insert, update, delete on mc_messages to service_role;
+
+drop policy if exists "mc and its lcs read messages" on mc_messages;
+create policy "mc and its lcs read messages" on mc_messages
+  for select using (is_mc_member(mc_id) or in_lc_of_mc(mc_id, project_id));
+
+drop policy if exists "mc members send messages" on mc_messages;
+create policy "mc members send messages" on mc_messages
+  for insert with check (
+    is_mc_member(mc_id) and created_by = auth.uid()
+    and (project_id is null or lc_in_mc(project_id, mc_id))
+  );
+
+drop policy if exists "the sender or the mcp deletes messages" on mc_messages;
+create policy "the sender or the mcp deletes messages" on mc_messages
+  for delete using (created_by = auth.uid() or is_mcp(mc_id));
+
+create or replace function lc_national(p_project_id uuid)
+returns table (mc_id uuid, mc_name text, term_start date)
+language sql
+security definer
+stable
+set search_path = public
+as $$
+  select m.id, m.name, mc_term_start(m.id)
+  from projects p join mcs m on m.id = p.mc_id
+  where p.id = p_project_id and auth_is_project_member(p_project_id);
+$$;
+
+drop policy if exists "mc members and the lc's president read targets" on mc_lc_targets;
+drop policy if exists "mc members and the lc's execs read targets" on mc_lc_targets;
+create policy "mc members and the lc's execs read targets" on mc_lc_targets
+  for select using (is_mc_member(mc_id) or is_lc_exec(project_id));
+
+revoke execute on function in_lc_of_mc(uuid, uuid) from public, anon;
+revoke execute on function lc_national(uuid)       from public, anon;
+grant  execute on function in_lc_of_mc(uuid, uuid) to authenticated;
+grant  execute on function lc_national(uuid)       to authenticated;
+
+notify pgrst, 'reload schema';
+
+-- ════════════════════════════════════════════════════════════════════════════
+-- 20261108009_mc_finance.sql
+-- ════════════════════════════════════════════════════════════════════════════
+-- Migration 072: the MC's finance view across LCs, and an optional university account.
+--
+--   finance_entries.account   'lc' (the LC account the MC VP Finance keeps, as
+--                             in the National Finance Tracker) or 'university'
+--                             (money the university gives the LC). Existing
+--                             entries are LC account entries.
+--   projects.has_university_account
+--                             the LC turns the university account on when its
+--                             university gives it money. Off by default.
+--   set_university_account()  the LC's finance lead (president or finance VP)
+--                             or the MC VP Finance turns it on or off. Turning
+--                             it off hides it; entries are kept.
+--   Who may write (enforced here, not just in the UI):
+--     LC account               MC VP Finance (unchanged)
+--     university account       MC VP Finance, and the LC's finance lead
+--   Who may read: LC president and VPs, the MC VP Finance (unchanged), and now
+--   the MCP of the LC's MC too (read-only).
+--   mc_finance_lcs(mc)        the MC's linked LCs with what the finance view
+--                             needs, for the MCP and the VP Finance only.
+--
+-- Grants are written out: some projects don't expose new objects automatically.
+
+alter table finance_entries add column if not exists account text not null default 'lc';
+alter table finance_entries drop constraint if exists finance_entries_account_check;
+alter table finance_entries add constraint finance_entries_account_check check (account in ('lc', 'university'));
+create index if not exists finance_entries_project_account_idx on finance_entries (project_id, account, entry_date);
+
+alter table projects add column if not exists has_university_account boolean not null default false;
+
+-- ── Who may read and write ───────────────────────────────────────────────────
+
+-- The MCP of the MC this LC is linked to.
+create or replace function is_mc_mcp_of_lc(p_project_id uuid)
+returns boolean
+language sql
+security definer
+stable
+set search_path = public
+as $$
+  select exists (
+    select 1 from projects p
+    join mc_members m on m.mc_id = p.mc_id
+    where p.id = p_project_id and m.user_id = auth.uid() and m.role = 'mcp'
+  );
+$$;
+
+create or replace function can_read_finance(p_project_id uuid)
+returns boolean
+language sql
+security definer
+stable
+set search_path = public
+as $$
+  select is_mc_vp_finance(p_project_id)
+      or is_mc_mcp_of_lc(p_project_id)
+      or coalesce(lc_role(p_project_id) in ('president', 'vp'), false);
+$$;
+
+create or replace function can_write_finance(p_project_id uuid, p_account text)
+returns boolean
+language sql
+security definer
+stable
+set search_path = public
+as $$
+  select is_mc_vp_finance(p_project_id)
+      or (p_account = 'university'
+          and is_finance_lead(p_project_id)
+          and exists (select 1 from projects where id = p_project_id and has_university_account));
+$$;
+
+drop policy if exists "MC VP Finance records entries"         on finance_entries;
+drop policy if exists "MC VP Finance edits entries"           on finance_entries;
+drop policy if exists "MC VP Finance deletes manual entries"  on finance_entries;
+drop policy if exists "finance keepers record entries"        on finance_entries;
+drop policy if exists "finance keepers edit entries"          on finance_entries;
+drop policy if exists "finance keepers delete manual entries" on finance_entries;
+
+create policy "finance keepers record entries" on finance_entries
+  for insert with check (claim_id is null and recorded_by = auth.uid() and can_write_finance(project_id, account));
+-- Entries made by an approved claim follow the claim (un-approving removes them).
+create policy "finance keepers edit entries" on finance_entries
+  for update using (claim_id is null and can_write_finance(project_id, account))
+  with check (claim_id is null and can_write_finance(project_id, account));
+create policy "finance keepers delete manual entries" on finance_entries
+  for delete using (claim_id is null and can_write_finance(project_id, account));
+
+-- The change log keeps which account an entry was in.
+create or replace function _finance_entries_log()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_by uuid := (select id from user_profiles where id = auth.uid());
+  v_keep text[] := array['type', 'amount', 'entry_date', 'description', 'payment_method', 'processed_via', 'area', 'notes', 'account'];
+  v_old jsonb;
+  v_new jsonb;
+begin
+  if tg_op = 'DELETE' then
+    if not exists (select 1 from projects where id = old.project_id) then return old; end if;
+    insert into finance_entry_changes (entry_id, project_id, op, changed_by, old_values)
+    values (old.id, old.project_id, 'delete', v_by, (select jsonb_object_agg(k, v) from jsonb_each(to_jsonb(old)) e(k, v) where k = any (v_keep)));
+    return old;
+  end if;
+  v_new := (select jsonb_object_agg(k, v) from jsonb_each(to_jsonb(new)) e(k, v) where k = any (v_keep));
+  if tg_op = 'INSERT' then
+    insert into finance_entry_changes (entry_id, project_id, op, changed_by, new_values) values (new.id, new.project_id, 'insert', v_by, v_new);
+    return new;
+  end if;
+  v_old := (select jsonb_object_agg(k, v) from jsonb_each(to_jsonb(old)) e(k, v) where k = any (v_keep));
+  if v_old is distinct from v_new then
+    insert into finance_entry_changes (entry_id, project_id, op, changed_by, old_values, new_values)
+    select new.id, new.project_id, 'update', v_by,
+           jsonb_object_agg(k, v_old -> k), jsonb_object_agg(k, v_new -> k)
+    from unnest(v_keep) k
+    where v_old -> k is distinct from v_new -> k;
+  end if;
+  return new;
+end;
+$$;
+
+-- ── University account on/off ────────────────────────────────────────────────
+
+create or replace function set_university_account(p_project_id uuid, p_on boolean)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if not (is_finance_lead(p_project_id) or is_mc_vp_finance(p_project_id)) then
+    raise exception 'Only the LC''s finance lead or the MC VP Finance can change this';
+  end if;
+  update projects set has_university_account = coalesce(p_on, false) where id = p_project_id;
+end;
+$$;
+
+-- ── The MC's LCs, for the finance view ───────────────────────────────────────
+
+create or replace function mc_finance_lcs(p_mc_id uuid)
+returns table (project_id uuid, name text, currency text, term_start_date date, finance_reviewed_on date, has_university_account boolean)
+language sql
+security definer
+stable
+set search_path = public
+as $$
+  select p.id, p.name, p.currency, coalesce(p.term_start_date, mc_term_start(p_mc_id)), p.finance_reviewed_on, p.has_university_account
+  from projects p
+  where p.mc_id = p_mc_id
+    and not coalesce(p.is_demo, false)
+    and exists (select 1 from mc_members m where m.mc_id = p_mc_id and m.user_id = auth.uid() and m.role in ('mcp', 'vp_finance'))
+  order by p.name;
+$$;
+
+revoke execute on function is_mc_mcp_of_lc(uuid)                from public, anon;
+revoke execute on function can_read_finance(uuid)               from public, anon;
+revoke execute on function can_write_finance(uuid, text)        from public, anon;
+revoke execute on function set_university_account(uuid, boolean) from public, anon;
+revoke execute on function mc_finance_lcs(uuid)                 from public, anon;
+grant  execute on function is_mc_mcp_of_lc(uuid)                to authenticated;
+grant  execute on function can_read_finance(uuid)               to authenticated;
+grant  execute on function can_write_finance(uuid, text)        to authenticated;
+grant  execute on function set_university_account(uuid, boolean) to authenticated;
+grant  execute on function mc_finance_lcs(uuid)                 to authenticated;
+
+notify pgrst, 'reload schema';
+
+-- ════════════════════════════════════════════════════════════════════════════
+-- 20261108010_helper_requests.sql
+-- ════════════════════════════════════════════════════════════════════════════
+-- Migration 073: the helper's feature requests, and the app's moderators.
+--
+-- When the helper can't find what someone asked for, the question is reported
+-- here as a feature request. Moderators (the people who run the app) read and
+-- triage them on Help → Feature requests.
+--
+--   app_moderators     who moderates the app. Add someone in the SQL Editor:
+--                        insert into app_moderators (user_id)
+--                        select id from auth.users where email = 'you@example.com';
+--   is_app_moderator() true for them.
+--   feature_requests   one row per question the helper couldn't answer. The
+--                      asker can read their own; moderators read all and set
+--                      the status. Nobody edits the question afterwards.
+--
+-- Grants are written out: some projects don't expose new objects automatically.
+
+create table if not exists app_moderators (
+  user_id    uuid primary key references auth.users(id) on delete cascade,
+  added_at   timestamptz not null default now()
+);
+alter table app_moderators enable row level security;
+
+create or replace function is_app_moderator()
+returns boolean
+language sql
+security definer
+stable
+set search_path = public
+as $$
+  select exists (select 1 from app_moderators where user_id = auth.uid());
+$$;
+
+drop policy if exists "moderators see the moderator list" on app_moderators;
+create policy "moderators see the moderator list" on app_moderators for select using (is_app_moderator());
+
+create table if not exists feature_requests (
+  id          uuid primary key default gen_random_uuid(),
+  created_by  uuid references auth.users(id) on delete set null default auth.uid(),
+  project_id  uuid references projects(id) on delete set null,
+  role        text check (role in ('member', 'vp', 'president', 'mc')),
+  question    text not null check (char_length(question) between 3 and 500),
+  page        text check (char_length(page) <= 200),
+  -- What the helper looked at before giving up (its closest guesses), for triage.
+  closest     text[] not null default '{}',
+  status      text not null default 'new' check (status in ('new', 'planned', 'done', 'declined')),
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now()
+);
+create index if not exists feature_requests_status_idx on feature_requests (status, created_at desc);
+alter table feature_requests enable row level security;
+
+drop policy if exists "people report what they couldn't find" on feature_requests;
+create policy "people report what they couldn't find" on feature_requests
+  for insert with check (created_by = auth.uid() and status = 'new');
+drop policy if exists "askers and moderators read requests" on feature_requests;
+create policy "askers and moderators read requests" on feature_requests
+  for select using (created_by = auth.uid() or is_app_moderator());
+
+-- Moderators change the status only.
+create or replace function set_feature_request_status(p_id uuid, p_status text)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if not is_app_moderator() then raise exception 'Only app moderators can triage feature requests'; end if;
+  if p_status not in ('new', 'planned', 'done', 'declined') then raise exception 'Unknown status %', p_status; end if;
+  update feature_requests set status = p_status, updated_at = now() where id = p_id;
+end;
+$$;
+
+grant select on app_moderators to authenticated;
+grant select, insert on feature_requests to authenticated;
+revoke execute on function is_app_moderator()                       from public, anon;
+revoke execute on function set_feature_request_status(uuid, text)  from public, anon;
+grant  execute on function is_app_moderator()                       to authenticated;
+grant  execute on function set_feature_request_status(uuid, text)  to authenticated;
+
+notify pgrst, 'reload schema';
+
+-- ════════════════════════════════════════════════════════════════════════════
+-- 20261109001_google_event_sync.sql
+-- ════════════════════════════════════════════════════════════════════════════
+-- Migration 072: LC events in members' Google Calendars.
+--
+-- People who connected Google Calendar (with permission to add events) get
+-- their LC's events in it: added when an event they're invited to is created,
+-- updated when it changes, removed when it's deleted, when they're no longer
+-- invited, or when they answer "Not going". The server does it with their
+-- own Google token (google_connections, service role only).
+--
+--   google_connections.add_events   the person's switch (on by default).
+--   google_event_links              which Google event belongs to which LC
+--                                   event, per person. No foreign key to
+--                                   lc_events on purpose: when an event is
+--                                   deleted, the links are what tell the
+--                                   server which Google events to remove.
+--   google_calendar_status()        now also says whether the connection may
+--                                   add events (older connections were
+--                                   read-only and need reconnecting).
+--   The switch is flipped through /api/google/add-events, which also adds or
+--   removes the events right away.
+--
+-- Grants are written out: some projects don't expose new objects automatically.
+
+alter table google_connections add column if not exists add_events boolean not null default true;
+
+create table if not exists google_event_links (
+  user_id          uuid not null references auth.users(id) on delete cascade,
+  event_id         uuid not null,
+  google_event_id  text not null,
+  synced_at        timestamptz not null default now(),
+  primary key (user_id, event_id)
+);
+
+create index if not exists google_event_links_event_idx on google_event_links (event_id);
+
+alter table google_event_links enable row level security;   -- no policies: service role only
+revoke all on google_event_links from anon, authenticated;
+grant select, insert, update, delete on google_event_links to service_role;
+grant select, insert, update, delete on google_connections to service_role;
+
+drop function if exists google_calendar_status();
+create or replace function google_calendar_status()
+returns table (connected_at timestamptz, google_email text, can_add_events boolean, add_events boolean)
+language sql
+security definer
+stable
+set search_path = public
+as $$
+  select connected_at, google_email, coalesce(scope, '') like '%calendar.events%', add_events
+  from google_connections where user_id = auth.uid();
+$$;
+
+revoke execute on function google_calendar_status()      from public, anon;
+grant  execute on function google_calendar_status()      to authenticated;
+
+notify pgrst, 'reload schema';
+
+-- ════════════════════════════════════════════════════════════════════════════
+-- 20261109002_routines.sql
+-- ════════════════════════════════════════════════════════════════════════════
+-- Migration 073: recurring routines (the planning template's "Calendar
+-- suggestions"): the weekly EB meeting, SONA to the MC by the 1st, the
+-- finance audit in February and September…
+--
+--   routines              what repeats, who does it, and why. Schedules:
+--                         weekly (a weekday), biweekly (a weekday, every other
+--                         week from an anchor date), monthly (a day of the
+--                         month, the last day, or the first…fourth / last given
+--                         weekday), optionally only in some months (quarterly,
+--                         twice a year).
+--   routine_occurrences   which dates already became a task, so each one is
+--                         created once.
+--   routine_due_on(r, d)  does routine r fall on date d?
+--   run_routines(lc)      create the tasks due in the next lead_days days,
+--                         assigned to the LCP, the department's VP (or the LCP
+--                         when it has none) or a chosen person. The daily job
+--                         runs it for every LC; an LC's exec can run it for
+--                         theirs (the Routines page does, after a change).
+--
+-- Grants are written out: some projects don't expose new objects automatically.
+
+create table if not exists routines (
+  id               uuid primary key default gen_random_uuid(),
+  project_id       uuid not null references projects(id) on delete cascade,
+  title            text not null check (length(trim(title)) between 1 and 200),
+  why              text check (why is null or length(why) <= 1000),
+  department_id    uuid references departments(id) on delete set null,
+  assignee         text not null default 'department_vp' check (assignee in ('president', 'department_vp', 'person')),
+  assignee_user_id uuid references user_profiles(id) on delete set null,
+  freq             text not null check (freq in ('weekly', 'biweekly', 'monthly')),
+  weekday          smallint check (weekday between 1 and 7),          -- ISO: 1 = Monday
+  anchor           date,                                               -- biweekly: a date it falls on
+  month_day        smallint check (month_day = -1 or month_day between 1 and 28),   -- -1 = last day
+  nth              smallint check (nth = -1 or nth between 1 and 4),   -- with weekday: first…fourth, -1 = last
+  months           smallint[] check (months is null or months <@ array[1,2,3,4,5,6,7,8,9,10,11,12]::smallint[]),
+  lead_days        smallint not null default 3 check (lead_days between 0 and 30),
+  active           boolean not null default true,
+  template_key     text,
+  created_by       uuid not null references auth.users(id),
+  created_at       timestamptz not null default now(),
+  constraint routines_schedule check (
+    (freq = 'weekly'   and weekday is not null)
+    or (freq = 'biweekly' and weekday is not null and anchor is not null and extract(isodow from anchor) = weekday)
+    or (freq = 'monthly'  and ((month_day is not null and nth is null) or (nth is not null and weekday is not null and month_day is null)))
+  ),
+  constraint routines_person check (assignee <> 'person' or assignee_user_id is not null)
+);
+
+create index if not exists routines_project_idx on routines (project_id) where active;
+
+create table if not exists routine_occurrences (
+  routine_id uuid not null references routines(id) on delete cascade,
+  due_on     date not null,
+  task_id    uuid references tasks(id) on delete set null,
+  created_at timestamptz not null default now(),
+  primary key (routine_id, due_on)
+);
+
+alter table routines            enable row level security;
+alter table routine_occurrences enable row level security;
+grant select, insert, update, delete on routines            to authenticated;
+grant select                         on routine_occurrences to authenticated;
+grant select, insert, update, delete on routines, routine_occurrences to service_role;
+
+drop policy if exists "lc members read routines" on routines;
+create policy "lc members read routines" on routines
+  for select using (auth_is_project_member(project_id));
+
+drop policy if exists "lc execs manage routines" on routines;
+create policy "lc execs manage routines" on routines
+  for all using (is_lc_exec(project_id))
+  with check (is_lc_exec(project_id) and created_by = auth.uid());
+
+drop policy if exists "lc members read routine occurrences" on routine_occurrences;
+create policy "lc members read routine occurrences" on routine_occurrences
+  for select using (exists (select 1 from routines r where r.id = routine_id and auth_is_project_member(r.project_id)));
+
+create or replace function routine_due_on(r routines, d date)
+returns boolean
+language sql
+immutable
+set search_path = public
+as $$
+  select case r.freq
+    when 'weekly'   then extract(isodow from d) = r.weekday
+    when 'biweekly' then extract(isodow from d) = r.weekday and (d - r.anchor) % 14 = 0
+    when 'monthly'  then
+      (r.months is null or extract(month from d)::smallint = any (r.months))
+      and case
+        when r.month_day = -1 then d = (date_trunc('month', d) + interval '1 month - 1 day')::date
+        when r.month_day is not null then extract(day from d) = r.month_day
+        when r.nth = -1 then extract(isodow from d) = r.weekday and (d + 7) > (date_trunc('month', d) + interval '1 month - 1 day')::date
+        else extract(isodow from d) = r.weekday and ceil(extract(day from d) / 7.0) = r.nth
+      end
+    else false
+  end;
+$$;
+
+create or replace function run_routines(p_project_id uuid default null, p_today date default current_date)
+returns integer
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  r        routines%rowtype;
+  d        date;
+  v_task   uuid;
+  v_who    uuid[];
+  v_count  integer := 0;
+begin
+  -- The daily job (no signed-in user) runs every LC; a person only their own, as an exec.
+  if auth.uid() is not null and (p_project_id is null or not is_lc_exec(p_project_id)) then
+    raise exception 'Only the LC''s president or a VP can run its routines';
+  end if;
+
+  for r in select * from routines where active and (p_project_id is null or project_id = p_project_id) loop
+    for d in select g::date from generate_series(p_today, p_today + r.lead_days, interval '1 day') as g loop
+      continue when not routine_due_on(r, d);
+      continue when exists (select 1 from routine_occurrences o where o.routine_id = r.id and o.due_on = d);
+
+      v_who := case r.assignee
+        when 'person' then array[r.assignee_user_id]
+        when 'department_vp' then array(select vp_user_id from departments where id = r.department_id and vp_user_id is not null)
+        else '{}'::uuid[] end;
+      -- No VP (or no department): the LCP does it.
+      if coalesce(array_length(v_who, 1), 0) = 0 then
+        v_who := array(select user_id from team_members where project_id = r.project_id and role = 'president');
+      end if;
+
+      insert into tasks (project_id, title, description, due_date, department_id, created_by, scope, priority)
+      values (r.project_id, r.title, coalesce(r.why, ''), d, r.department_id, r.created_by, 'lab', 'medium')
+      returning id into v_task;
+      insert into task_assignees (task_id, user_id)
+      select v_task, u from unnest(v_who) as u
+      where exists (select 1 from team_members tm where tm.project_id = r.project_id and tm.user_id = u)
+      on conflict do nothing;
+      insert into routine_occurrences (routine_id, due_on, task_id) values (r.id, d, v_task);
+      v_count := v_count + 1;
+    end loop;
+  end loop;
+  return v_count;
+end;
+$$;
+
+revoke execute on function run_routines(uuid, date)      from public, anon;
+grant  execute on function run_routines(uuid, date)      to authenticated, service_role;
+revoke execute on function routine_due_on(routines, date) from public, anon;
+grant  execute on function routine_due_on(routines, date) to authenticated, service_role;
+
+notify pgrst, 'reload schema';
+
+-- ════════════════════════════════════════════════════════════════════════════
+-- 20261109003_compliance.sql
+-- ════════════════════════════════════════════════════════════════════════════
+-- Migration 074: membership criteria (the planning template's "Membership
+-- criteria"): what an LC must meet to keep full-member status.
+--
+--   lc_compliance_info     what the app can't know: BoA members, university
+--                          affiliation, and a debt repayment plan when the
+--                          balance is below zero. Set by the LC's execs.
+--   lc_compliance_checks   monthly deadlines ticked off: 'sona' (to the MC by
+--                          the 1st) and 'hr_report' (HR data, by the end of the
+--                          month), one row per kind and month.
+--   lc_compliance(lc)      for the LC's execs, in one call: the bank balance
+--                          (from the books, which not every exec may read),
+--                          outgoing approvals and partner meetings in the last
+--                          12 months, the info above and the monthly checks.
+--                          The app turns it into green / yellow / red.
+--
+-- Grants are written out: some projects don't expose new objects automatically.
+
+create table if not exists lc_compliance_info (
+  project_id            uuid primary key references projects(id) on delete cascade,
+  boa_members           smallint not null default 0 check (boa_members between 0 and 50),
+  university_affiliated boolean not null default false,
+  debt_plan             text check (debt_plan is null or length(debt_plan) <= 2000),
+  updated_by            uuid references auth.users(id) on delete set null default auth.uid(),
+  updated_at            timestamptz not null default now()
+);
+
+create table if not exists lc_compliance_checks (
+  project_id uuid not null references projects(id) on delete cascade,
+  kind       text not null check (kind in ('sona', 'hr_report')),
+  month      date not null check (extract(day from month) = 1),     -- the month it's for
+  done_on    date not null default current_date,
+  done_by    uuid references auth.users(id) on delete set null default auth.uid(),
+  primary key (project_id, kind, month)
+);
+
+alter table lc_compliance_info   enable row level security;
+alter table lc_compliance_checks enable row level security;
+grant select, insert, update, delete on lc_compliance_info, lc_compliance_checks to authenticated;
+grant select, insert, update, delete on lc_compliance_info, lc_compliance_checks to service_role;
+
+drop policy if exists "lc execs keep compliance info" on lc_compliance_info;
+create policy "lc execs keep compliance info" on lc_compliance_info
+  for all using (is_lc_exec(project_id)) with check (is_lc_exec(project_id));
+
+drop policy if exists "lc execs tick compliance checks" on lc_compliance_checks;
+create policy "lc execs tick compliance checks" on lc_compliance_checks
+  for all using (is_lc_exec(project_id)) with check (is_lc_exec(project_id));
+
+create or replace function lc_compliance(p_project_id uuid)
+returns table (
+  balance numeric, currency text, approvals_12m integer, meetings_12m integer,
+  boa_members integer, university_affiliated boolean, debt_plan text, checks jsonb
+)
+language plpgsql
+security definer
+stable
+set search_path = public
+as $$
+#variable_conflict use_column
+begin
+  if not is_lc_exec(p_project_id) then
+    return;
+  end if;
+  return query
+  select
+    -- Income and the opening balance add; expenses subtract.
+    coalesce((select sum(case when f.type = 'expense' then -f.amount else f.amount end) from finance_entries f where f.project_id = p_project_id), 0),
+    (select p.currency from projects p where p.id = p_project_id),
+    (select count(*)::int from exchanges e where e.project_id = p_project_id
+       and e.product in ('ogv', 'ogta', 'ogte') and e.approved_at > current_date - 365),
+    (select count(*)::int from partner_activities a join partners pa on pa.id = a.partner_id
+       where pa.project_id = p_project_id and a.kind = 'meeting' and a.happened_on > current_date - 365),
+    coalesce((select i.boa_members::int from lc_compliance_info i where i.project_id = p_project_id), 0),
+    coalesce((select i.university_affiliated from lc_compliance_info i where i.project_id = p_project_id), false),
+    (select i.debt_plan from lc_compliance_info i where i.project_id = p_project_id),
+    coalesce((select jsonb_agg(jsonb_build_object('kind', c.kind, 'month', c.month, 'done_on', c.done_on) order by c.month)
+              from lc_compliance_checks c where c.project_id = p_project_id and c.month > current_date - 400), '[]'::jsonb);
+end;
+$$;
+
+revoke execute on function lc_compliance(uuid) from public, anon;
+grant  execute on function lc_compliance(uuid) to authenticated;
+
+notify pgrst, 'reload schema';
+
+-- ════════════════════════════════════════════════════════════════════════════
+-- 20261109004_lc_plan.sql
+-- ════════════════════════════════════════════════════════════════════════════
+-- Migration 075: the LC's plan (the planning template's Intro, EB Identity,
+-- Team Understanding and LC Calendar tabs).
+--
+--   lc_identity     one per LC: team name, vision, values, non-negotiable
+--                   rules, ambition, headline goals, the EB's main channel
+--                   and links to the other tools it uses.
+--   lc_swot         strengths, weaknesses, opportunities and threats, each
+--                   tagged with the areas it affects; lc_identity.swot_takeaways
+--                   holds what the EB takes from it.
+--   lc_battles      each month's key priorities ("battles"), with who owns them.
+--
+-- Everyone in the LC reads them; the president and VPs write them.
+-- Grants are written out: some projects don't expose new objects automatically.
+
+create table if not exists lc_identity (
+  project_id      uuid primary key references projects(id) on delete cascade,
+  team_name       text check (team_name is null or length(team_name) <= 120),
+  vision          text check (vision is null or length(vision) <= 2000),
+  values          text[] not null default '{}',
+  rules           text[] not null default '{}',
+  ambition        text check (ambition is null or length(ambition) <= 2000),
+  headline_goals  text check (headline_goals is null or length(headline_goals) <= 2000),
+  main_channel    text check (main_channel is null or length(main_channel) <= 200),
+  tool_links      jsonb not null default '[]'::jsonb,     -- [{ label, url }]
+  swot_takeaways  text check (swot_takeaways is null or length(swot_takeaways) <= 4000),
+  updated_by      uuid references auth.users(id) on delete set null default auth.uid(),
+  updated_at      timestamptz not null default now(),
+  constraint lc_identity_lists check (cardinality(values) <= 20 and cardinality(rules) <= 30)
+);
+
+create table if not exists lc_swot (
+  id          uuid primary key default gen_random_uuid(),
+  project_id  uuid not null references projects(id) on delete cascade,
+  kind        text not null check (kind in ('strength', 'weakness', 'opportunity', 'threat')),
+  body        text not null check (length(trim(body)) between 1 and 500),
+  areas       text[] not null default '{}',               -- LCP, MXP, oGX, iGX, MKT, FIN, BD…
+  created_by  uuid references auth.users(id) on delete set null default auth.uid(),
+  created_at  timestamptz not null default now()
+);
+
+create table if not exists lc_battles (
+  id          uuid primary key default gen_random_uuid(),
+  project_id  uuid not null references projects(id) on delete cascade,
+  month       date not null check (extract(day from month) = 1),
+  title       text not null check (length(trim(title)) between 1 and 200),
+  owner_id    uuid references user_profiles(id) on delete set null,
+  done        boolean not null default false,
+  created_by  uuid references auth.users(id) on delete set null default auth.uid(),
+  created_at  timestamptz not null default now()
+);
+
+create index if not exists lc_swot_project_idx    on lc_swot (project_id, kind);
+create index if not exists lc_battles_project_idx on lc_battles (project_id, month);
+
+alter table lc_identity enable row level security;
+alter table lc_swot     enable row level security;
+alter table lc_battles  enable row level security;
+grant select, insert, update, delete on lc_identity, lc_swot, lc_battles to authenticated;
+grant select, insert, update, delete on lc_identity, lc_swot, lc_battles to service_role;
+
+drop policy if exists "lc members read identity" on lc_identity;
+create policy "lc members read identity" on lc_identity for select using (auth_is_project_member(project_id));
+drop policy if exists "lc execs write identity" on lc_identity;
+create policy "lc execs write identity" on lc_identity for all using (is_lc_exec(project_id)) with check (is_lc_exec(project_id));
+
+drop policy if exists "lc members read swot" on lc_swot;
+create policy "lc members read swot" on lc_swot for select using (auth_is_project_member(project_id));
+drop policy if exists "lc execs write swot" on lc_swot;
+create policy "lc execs write swot" on lc_swot for all using (is_lc_exec(project_id)) with check (is_lc_exec(project_id));
+
+drop policy if exists "lc members read battles" on lc_battles;
+create policy "lc members read battles" on lc_battles for select using (auth_is_project_member(project_id));
+drop policy if exists "lc execs write battles" on lc_battles;
+create policy "lc execs write battles" on lc_battles for all using (is_lc_exec(project_id)) with check (is_lc_exec(project_id));
+
+-- The owner of a battle can tick it off too.
+drop policy if exists "battle owners tick them off" on lc_battles;
+create policy "battle owners tick them off" on lc_battles for update using (owner_id = auth.uid()) with check (owner_id = auth.uid());
+
+-- A battle's owner must be in the LC.
+create or replace function _lc_battles_guard()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if new.owner_id is not null and not exists (select 1 from team_members where project_id = new.project_id and user_id = new.owner_id) then
+    raise exception 'The owner must be a member of this LC';
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists trg_lc_battles_guard on lc_battles;
+create trigger trg_lc_battles_guard before insert or update on lc_battles for each row execute function _lc_battles_guard();
+
+notify pgrst, 'reload schema';
+
+-- ════════════════════════════════════════════════════════════════════════════
+-- 20261109005_eb_profiles.sql
+-- ════════════════════════════════════════════════════════════════════════════
+-- Migration 076: getting to know the EB (the planning template's EB member
+-- profiles): per LC, each president or VP answers about their role and how
+-- they work. Read by their LC only (not on user_profiles, which people from
+-- shared groups outside the LC can read); written by the person themselves.
+
+create table if not exists eb_profiles (
+  project_id        uuid not null references projects(id) on delete cascade,
+  user_id           uuid not null references user_profiles(id) on delete cascade,
+  skills            text check (skills is null or length(skills) <= 1000),
+  why_elected       text check (why_elected is null or length(why_elected) <= 1000),
+  impact            text check (impact is null or length(impact) <= 1000),
+  working_style     text check (working_style is null or length(working_style) <= 1000),
+  frustrations      text check (frustrations is null or length(frustrations) <= 1000),
+  needs_help_signs  text check (needs_help_signs is null or length(needs_help_signs) <= 1000),
+  appreciation      text check (appreciation is null or length(appreciation) <= 1000),
+  updated_at        timestamptz not null default now(),
+  primary key (project_id, user_id)
+);
+
+alter table eb_profiles enable row level security;
+grant select, insert, update, delete on eb_profiles to authenticated;
+grant select, insert, update, delete on eb_profiles to service_role;
+
+drop policy if exists "lc members read eb profiles" on eb_profiles;
+create policy "lc members read eb profiles" on eb_profiles
+  for select using (auth_is_project_member(project_id));
+
+-- Your own, while you're on the LC's EB.
+drop policy if exists "eb members write their own" on eb_profiles;
+create policy "eb members write their own" on eb_profiles
+  for all using (user_id = auth.uid())
+  with check (user_id = auth.uid() and is_lc_exec(project_id));
+
+notify pgrst, 'reload schema';
+
+-- ════════════════════════════════════════════════════════════════════════════
+-- 20261109006_expa_auto_join.sql
+-- ════════════════════════════════════════════════════════════════════════════
+-- Migration 077: signing in with EXPA puts you in your LC or MC, with your role.
+--
+-- No invite code or member code: EXPA already says where someone holds a
+-- position and which one. At sign-in the server works out their placement
+-- (src/lib/expa-profile.ts placementFromExpa) and stores it with their EXPA
+-- profile, which only the server writes. join_from_expa() then:
+--
+--   * finds the LC by its EXPA id, or the first time by name and country
+--     (LC names are unique per country) and remembers the id;
+--     the MC by its EXPA id, or by country (one MC per country);
+--   * creates their profile from EXPA (name, photo, country) if they have none;
+--   * adds them: LCP → president, LCVP → VP (leading their department if it
+--     has no VP yet), anyone else with a position → member, in the department
+--     of their function; MCP → MCP, anyone else on the MC → MC member.
+--
+-- Only on first joining: roles the president changes later stay as they set
+-- them. When the LC or MC isn't on the app yet, nothing is created here: an
+-- LCP or MCP sets it up as before, everyone else waits for them.
+--
+-- Grants are written out: some projects don't expose new objects automatically.
+
+alter table projects add column if not exists expa_lc_id text;
+alter table mcs      add column if not exists expa_mc_id text;
+create unique index if not exists projects_expa_lc_idx on projects (expa_lc_id) where expa_lc_id is not null;
+create unique index if not exists mcs_expa_mc_idx      on mcs (expa_mc_id)      where expa_mc_id is not null;
+
+-- The EXPA ids decide who joins where, so nobody sets them by hand: only
+-- join_from_expa() and this trigger do. An LC or MC created by someone who is
+-- its LCP or MCP on EXPA gets their office's id right away.
+
+-- The EXPA office id of the caller's own placement, when it's this kind and role.
+create or replace function _expa_office_of(p_user uuid, p_kind text, p_role text)
+returns text
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select nullif(profile #>> '{placement,expaId}', '') from expa_connections
+  where user_id = p_user and p_user = auth.uid() and profile #>> '{placement,kind}' = p_kind and profile #>> '{placement,role}' = p_role;
+$$;
+
+revoke execute on function _expa_office_of(uuid, text, text) from public, anon;
+grant  execute on function _expa_office_of(uuid, text, text) to authenticated;
+
+-- Runs as the caller (not security definer), so current_user tells the API
+-- apart from our own functions.
+create or replace function _expa_entity_ids()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+declare
+  v_lc boolean := tg_table_name = 'projects';
+  v_id text;
+begin
+  if current_user in ('authenticated', 'anon') then
+    if tg_op = 'UPDATE' then
+      if v_lc then new.expa_lc_id := old.expa_lc_id; else new.expa_mc_id := old.expa_mc_id; end if;
+      return new;
+    end if;
+    if v_lc then new.expa_lc_id := null; else new.expa_mc_id := null; end if;
+  end if;
+  if tg_op <> 'INSERT' then return new; end if;
+
+  if v_lc then
+    if new.expa_lc_id is null and not coalesce(new.is_demo, false) then
+      v_id := _expa_office_of(new.owner_id, 'lc', 'president');
+      if v_id is not null and _expa_id_free('lc', v_id) then new.expa_lc_id := v_id; end if;
+    end if;
+  elsif new.expa_mc_id is null then
+    v_id := _expa_office_of(new.created_by, 'mc', 'mcp');
+    if v_id is not null and _expa_id_free('mc', v_id) then new.expa_mc_id := v_id; end if;
+  end if;
+  return new;
+end;
+$$;
+
+-- Not yet taken by another LC or MC (which the caller may not be able to see).
+create or replace function _expa_id_free(p_kind text, p_id text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select case when p_kind = 'lc' then not exists (select 1 from projects where expa_lc_id = p_id)
+              else not exists (select 1 from mcs where expa_mc_id = p_id) end;
+$$;
+
+revoke execute on function _expa_id_free(text, text) from public, anon;
+grant  execute on function _expa_id_free(text, text) to authenticated;
+
+drop trigger if exists trg_projects_expa_lc_id on projects;
+create trigger trg_projects_expa_lc_id before insert or update of expa_lc_id on projects
+  for each row execute function _expa_entity_ids();
+drop trigger if exists trg_mcs_expa_mc_id on mcs;
+create trigger trg_mcs_expa_mc_id before insert or update of expa_mc_id on mcs
+  for each row execute function _expa_entity_ids();
+
+-- The LC's department for a kind of work (DepartmentKey in expa-profile.ts):
+-- by the products it runs, else by name, since presidents rename them.
+create or replace function _expa_department(p_project_id uuid, p_key text)
+returns uuid
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select d.id from departments d
+  where d.project_id = p_project_id
+    and case p_key
+      when 'ogv' then 'ogv' = any (d.products) or d.name ~* 'outgoing.*volunteer'
+      when 'ogt' then d.products && array['ogta', 'ogte'] or d.name ~* 'outgoing.*(talent|teacher)'
+      when 'igv' then 'igv' = any (d.products) or d.name ~* 'incoming.*volunteer'
+      when 'igt' then d.products && array['igta', 'igte'] or d.name ~* 'incoming.*(talent|teacher)'
+      when 'mkt' then d.name ~* 'marketing|brand|communication'
+      when 'tm'  then d.name ~* 'talent management|people|human'
+      when 'fin' then d.is_finance or d.name ~* 'financ|legal'
+      when 'bd'  then d.name ~* 'business development|partnership'
+      else false
+    end
+  order by d.sort_order
+  limit 1;
+$$;
+
+revoke execute on function _expa_department(uuid, text) from public, anon, authenticated;
+
+create or replace function join_from_expa(p_timezone text default null)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid      uuid := auth.uid();
+  v_profile  jsonb;
+  v_pl       jsonb;
+  v_kind     text;
+  v_expa     text;
+  v_name     text;
+  v_country  text;
+  v_role     text;
+  v_target   uuid;
+  v_title    text;
+  v_dep      uuid;
+  v_full     text;
+  v_parts    text[];
+  v_photo    text;
+begin
+  if v_uid is null then raise exception 'Not signed in'; end if;
+
+  select profile into v_profile from expa_connections where user_id = v_uid;
+  v_pl := v_profile -> 'placement';
+  if v_pl is null or jsonb_typeof(v_pl) <> 'object' then
+    return jsonb_build_object('status', 'none');
+  end if;
+  v_kind    := v_pl ->> 'kind';
+  v_expa    := nullif(trim(v_pl ->> 'expaId'), '');
+  v_name    := nullif(trim(v_pl ->> 'name'), '');
+  v_country := upper(nullif(trim(v_pl ->> 'country'), ''));
+  if v_country !~ '^[A-Z]{2}$' then v_country := null; end if;
+  v_role    := v_pl ->> 'role';
+
+  -- Find the LC or MC.
+  if v_kind = 'lc' then
+    if v_role is null or v_role not in ('president', 'vp', 'member') then v_role := 'member'; end if;
+    if v_expa is not null then
+      select id, name into v_target, v_title from projects where expa_lc_id = v_expa;
+    end if;
+    if v_target is null and v_country is not null and lc_name_key(v_name) <> '' then
+      select p.id, p.name into v_target, v_title from projects p
+      where p.country_code = v_country and not coalesce(p.is_demo, false)
+        and lc_name_key(p.name) = lc_name_key(v_name)
+        and (p.expa_lc_id is null or v_expa is null)
+      limit 1;
+      if v_target is not null and v_expa is not null then
+        update projects set expa_lc_id = v_expa where id = v_target and expa_lc_id is null;
+      end if;
+    end if;
+    if v_target is null then
+      return jsonb_build_object('status', case when v_role = 'president' then 'create_lc' else 'lc_missing' end,
+                                'kind', 'lc', 'name', v_name);
+    end if;
+    if exists (select 1 from team_members where project_id = v_target and user_id = v_uid) then
+      return jsonb_build_object('status', 'already', 'kind', 'lc', 'id', v_target, 'name', v_title);
+    end if;
+  elsif v_kind = 'mc' then
+    v_role := case when v_role = 'mcp' then 'mcp' else 'member' end;
+    if v_expa is not null then
+      select id, name into v_target, v_title from mcs where expa_mc_id = v_expa;
+    end if;
+    if v_target is null and v_country is not null then
+      select id, name into v_target, v_title from mcs
+      where country_code = v_country and (expa_mc_id is null or v_expa is null);
+      if v_target is not null and v_expa is not null then
+        update mcs set expa_mc_id = v_expa where id = v_target and expa_mc_id is null;
+      end if;
+    end if;
+    if v_target is null then
+      return jsonb_build_object('status', case when v_role = 'mcp' then 'create_mc' else 'mc_missing' end,
+                                'kind', 'mc', 'name', v_name);
+    end if;
+    if exists (select 1 from mc_members where mc_id = v_target and user_id = v_uid) then
+      return jsonb_build_object('status', 'already', 'kind', 'mc', 'id', v_target, 'name', v_title);
+    end if;
+  else
+    return jsonb_build_object('status', 'none');
+  end if;
+
+  -- Their profile, from EXPA, when they have none yet.
+  v_full  := coalesce(nullif(trim(v_profile ->> 'fullName'), ''),
+                      (select split_part(email, '@', 1) from auth.users where id = v_uid), 'Member');
+  v_parts := regexp_split_to_array(v_full, '\s+');
+  v_photo := v_profile ->> 'photoUrl';
+  insert into user_profiles (id, name, role, avatar_initials, avatar_color, avatar_url, country_code)
+  values (v_uid, left(v_full, 120), 'member',
+          upper(left(v_parts[1], 1) || case when cardinality(v_parts) > 1 then left(v_parts[cardinality(v_parts)], 1) else '' end),
+          '#B4D4E3', case when v_photo ~* '^https://' then v_photo end, v_country)
+  on conflict (id) do nothing;
+  if p_timezone is not null and length(p_timezone) between 1 and 64 then
+    insert into user_settings (user_id, timezone) values (v_uid, p_timezone) on conflict (user_id) do nothing;
+  end if;
+
+  if v_kind = 'lc' then
+    v_dep := _expa_department(v_target, v_pl ->> 'department');
+    insert into team_members (project_id, user_id, role, lab_role_id, department_id)
+    values (v_target, v_uid, v_role,
+            (select id from lab_roles where project_id = v_target and is_system and permission_level = v_role limit 1),
+            v_dep)
+    on conflict (project_id, user_id) do nothing;
+    if v_role = 'vp' and v_dep is not null then
+      update departments set vp_user_id = v_uid where id = v_dep and vp_user_id is null;
+    end if;
+  else
+    insert into mc_members (mc_id, user_id, role) values (v_target, v_uid, v_role) on conflict do nothing;
+  end if;
+
+  return jsonb_build_object('status', 'joined', 'kind', v_kind, 'id', v_target, 'name', v_title, 'role', v_role);
+end;
+$$;
+
+revoke execute on function join_from_expa(text) from public, anon;
+grant  execute on function join_from_expa(text) to authenticated;
+
+notify pgrst, 'reload schema';
+
+-- ════════════════════════════════════════════════════════════════════════════
+-- 20261110001_permission_boundaries.sql
+-- ════════════════════════════════════════════════════════════════════════════
+-- Enforce LC boundaries and counts-only national reporting.
+
+CREATE OR REPLACE FUNCTION public.lc_term_start(p_project_id uuid)
+ RETURNS date
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  select case when auth_is_project_member(p_project_id) then coalesce(
+    (select term_start_date from projects where id = p_project_id),
+    case when current_date >= make_date(extract(year from current_date)::int, 2, 1)
+         then make_date(extract(year from current_date)::int, 2, 1)
+         else make_date(extract(year from current_date)::int - 1, 2, 1)
+    end
+  ) end;
+$function$;
+
+create or replace function find_team_member_id_by_email(p_project_id uuid, p_email text)
+returns uuid language sql stable security definer set search_path = public as $$
+select tm.user_id from team_members tm join auth.users u on u.id = tm.user_id
+where tm.project_id = p_project_id and auth_is_project_member(p_project_id)
+  and lower(u.email) = lower(trim(p_email)) limit 1;
+$$;
+revoke execute on function find_team_member_id_by_email(uuid, text) from public, anon;
+grant execute on function find_team_member_id_by_email(uuid, text) to authenticated;
+
+CREATE OR REPLACE FUNCTION public.can_work_on_exchange(p_project_id uuid, p_department_id uuid, p_owner_id uuid)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+select auth_is_project_member(p_project_id) and (is_lc_president(p_project_id) or p_department_id in (select led_department_ids(p_project_id)));
+$function$;
+
+CREATE OR REPLACE FUNCTION public.partner_visible(p_project_id uuid, p_department_id uuid, p_owner_id uuid)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+select auth_is_project_member(p_project_id) and (is_lc_president(p_project_id) or p_department_id in (select led_department_ids(p_project_id)));
+$function$;
+
+CREATE OR REPLACE FUNCTION public.can_use_outreach(p_project_id uuid, p_department_id uuid)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+select auth_is_project_member(p_project_id) and (is_lc_president(p_project_id) or p_department_id in (select led_department_ids(p_project_id)));
+$function$;
+
+CREATE OR REPLACE FUNCTION public.can_approve_template(p_project_id uuid, p_department_id uuid)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+select can_use_outreach(p_project_id, p_department_id);
+$function$;
+
+CREATE OR REPLACE FUNCTION public.can_read_finance(p_project_id uuid)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+select coalesce(lc_role(p_project_id) in ('president', 'vp'), false);
+$function$;
+
+CREATE OR REPLACE FUNCTION public.can_write_finance(p_project_id uuid, p_account text)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+select is_lc_president(p_project_id) and (p_account = 'lc' or (p_account = 'university'
+    and exists (select 1 from projects where id = p_project_id and has_university_account)));
+$function$;
+
+drop policy if exists "LC exec and MC VP Finance read the ledger" on finance_entries;
+create policy "LC department reads ledger" on finance_entries for select using (
+  is_lc_president(project_id) or department_id in (select led_department_ids(project_id))
+);
+drop policy if exists "claims visible to submitter, finance lead, department VP" on expense_claims;
+create policy "LC claim readers" on expense_claims for select using (
+  submitted_by = auth.uid() or is_lc_president(project_id)
+  or department_id in (select led_department_ids(project_id))
+);
+create or replace function can_review_claim(p_project_id uuid, p_department_id uuid, p_submitter uuid)
+returns boolean language sql stable security definer set search_path = public as $$
+select p_submitter <> auth.uid() and auth_is_project_member(p_project_id) and (
+  is_lc_president(p_project_id) or p_department_id in (select led_department_ids(p_project_id))
+);
+$$;
+revoke execute on function can_review_claim(uuid, uuid, uuid) from public, anon;
+grant execute on function can_review_claim(uuid, uuid, uuid) to authenticated;
+
+CREATE OR REPLACE FUNCTION public.review_expense_claim(p_claim_id uuid, p_status text, p_reason text DEFAULT NULL::text)
+ RETURNS expense_claims
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_claim expense_claims%rowtype;
+begin
+  select * into v_claim from expense_claims where id = p_claim_id for update;
+  if not found or not can_review_claim(v_claim.project_id, v_claim.department_id, v_claim.submitted_by) then
+    raise exception 'Claim not found';
+  end if;
+  if p_status not in ('pending', 'approved', 'rejected') then
+    raise exception 'Unknown status %', p_status;
+  end if;
+  if p_status = 'rejected' and length(trim(coalesce(p_reason, ''))) = 0 then
+    raise exception 'Rejecting a claim requires a reason';
+  end if;
+
+  update expense_claims
+     set status           = p_status,
+         rejection_reason = case when p_status = 'rejected' then trim(p_reason) end,
+         reviewed_by      = case when p_status = 'pending' then null else auth.uid() end,
+         reviewed_at      = case when p_status = 'pending' then null else now() end
+   where id = p_claim_id
+  returning * into v_claim;
+  return v_claim;
+end;
+$function$;
+
+CREATE OR REPLACE FUNCTION public._expense_claim_status_guard()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+begin
+  if tg_op = 'INSERT' then
+    if auth.uid() is not null and (new.status <> 'pending' or new.reviewed_by is not null) then
+      raise exception 'New claims start as pending';
+    end if;
+    return new;
+  end if;
+  if (new.status, new.rejection_reason, new.reviewed_by, new.reviewed_at)
+       is distinct from (old.status, old.rejection_reason, old.reviewed_by, old.reviewed_at)
+     and auth.uid() is not null
+     and not can_review_claim(old.project_id, old.department_id, old.submitted_by) then
+    raise exception 'Only the LCP or department VP can review another member''s claim';
+  end if;
+  if new.submitted_by <> old.submitted_by or new.project_id <> old.project_id
+     or new.department_id is distinct from old.department_id then
+    raise exception 'A claim cannot change owner or LC';
+  end if;
+  return new;
+end;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.import_finance_entries(p_project_id uuid, p_rows jsonb)
+ RETURNS TABLE(inserted integer, updated integer)
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  r jsonb;
+  v_inserted integer := 0;
+begin
+  if not is_lc_president(p_project_id) then raise exception 'Only your LC president can import the finance tracker'; end if;
+  for r in select * from jsonb_array_elements(p_rows) loop
+    if (r ->> 'type') not in ('income', 'expense', 'opening') or (r ->> 'amount')::numeric <= 0 then
+      raise exception 'Bad row: %', r;
+    end if;
+    if exists (
+      select 1 from finance_entries
+      where project_id = p_project_id and entry_date = (r ->> 'date')::date
+        and description = coalesce(r ->> 'description', '') and amount = (r ->> 'amount')::numeric
+    ) then continue; end if;
+    insert into finance_entries (project_id, type, amount, entry_date, description, payment_method, processed_via, area, notes, recorded_by)
+    values (p_project_id, r ->> 'type', (r ->> 'amount')::numeric, (r ->> 'date')::date, coalesce(r ->> 'description', ''),
+            nullif(r ->> 'payment_method', ''), nullif(r ->> 'processed_via', ''), nullif(r ->> 'area', ''), nullif(r ->> 'notes', ''), auth.uid());
+    v_inserted := v_inserted + 1;
+  end loop;
+  return query select v_inserted, 0;
+end;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.lc_finance_keeper(p_project_id uuid)
+ RETURNS TABLE(has_keeper boolean, reviewed_on date)
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  select exists (
+           select 1 from projects p join mc_members m on m.mc_id = p.mc_id
+           where p.id = p_project_id and m.role = 'vp_finance'
+         ),
+         (select finance_reviewed_on from projects where id = p_project_id)
+  where auth_is_project_member(p_project_id);
+$function$;
+
+revoke execute on function mc_finance_lcs(), mc_finance_lcs(uuid), mc_lc_health(uuid), mc_lc_insights(uuid) from public, anon, authenticated;
+
+drop policy if exists "finance readers see the change log" on finance_entry_changes;
+create policy "LC president reads finance audit" on finance_entry_changes for select using (is_lc_president(project_id));
+
+CREATE OR REPLACE FUNCTION public.department_area(p_department_id uuid)
+ RETURNS text
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  select coalesce(d.pulse_area,
+           case when d.products && array['ogv', 'ogta', 'ogte'] then 'outgoing'
+                when d.products && array['igv', 'igta', 'igte'] then 'incoming'
+                else 'support' end)
+  from departments d where d.id = p_department_id and auth_is_project_member(d.project_id);
+$function$;
+
+CREATE OR REPLACE FUNCTION public.mc_term_start(p_mc_id uuid)
+ RETURNS date
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  select coalesce(term_start,
+           case when current_date >= make_date(extract(year from current_date)::int, 2, 1)
+                then make_date(extract(year from current_date)::int, 2, 1)
+                else make_date(extract(year from current_date)::int - 1, 2, 1) end)
+  from mcs where id = p_mc_id and (is_mc_member(p_mc_id) or exists (select 1 from projects p where p.mc_id = p_mc_id and auth_is_project_member(p.id)));
+$function$;
+
+CREATE OR REPLACE FUNCTION public.seed_default_onboarding_steps(p_project_id uuid)
+ RETURNS void
+ LANGUAGE sql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  insert into onboarding_steps (project_id, title, description, sort_order)
+  select p_project_id, s.title, s.descr, s.ord
+  from (values
+    ('Meet your VP',                    'A first 1:1 with the VP of your department.', 1),
+    ('Join the LC chat',                'Say hi in the LC channel in Chat.', 2),
+    ('Read the LC handbook',            'It is in the LC Drive, in Templates, and the Handover tab has notes from last term.', 3),
+    ('Attend your first LC meeting',    null, 4)
+  ) as s(title, descr, ord)
+  where not exists (select 1 from onboarding_steps where project_id = p_project_id);
+$function$;
+delete from onboarding_steps where title = 'Do your first check-in'
+  and description = 'About a minute, every two weeks. Only averages are shared.';
+
+create or replace function join_from_expa(p_timezone text default null)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid      uuid := auth.uid();
+  v_profile  jsonb;
+  v_pl       jsonb;
+  v_kind     text;
+  v_expa     text;
+  v_name     text;
+  v_country  text;
+  v_role     text;
+  v_target   uuid;
+  v_title    text;
+  v_dep      uuid;
+  v_full     text;
+  v_parts    text[];
+  v_photo    text;
+begin
+  if v_uid is null then raise exception 'Not signed in'; end if;
+
+  select profile into v_profile from expa_connections where user_id = v_uid;
+  v_pl := v_profile -> 'placement';
+  if v_pl is null or jsonb_typeof(v_pl) <> 'object' then
+    return jsonb_build_object('status', 'none');
+  end if;
+  v_kind    := v_pl ->> 'kind';
+  v_expa    := nullif(trim(v_pl ->> 'expaId'), '');
+  v_name    := nullif(trim(v_pl ->> 'name'), '');
+  v_country := upper(nullif(trim(v_pl ->> 'country'), ''));
+  if v_country !~ '^[A-Z]{2}$' then v_country := null; end if;
+  v_role    := v_pl ->> 'role';
+
+  -- Find the LC or MC.
+  if v_kind = 'lc' then
+    if v_role is null or v_role not in ('president', 'vp', 'member') then v_role := 'member'; end if;
+    if v_expa is not null then
+      select id, name into v_target, v_title from projects where expa_lc_id = v_expa;
+    end if;
+    if v_target is null and v_country is not null and lc_name_key(v_name) <> '' then
+      select p.id, p.name into v_target, v_title from projects p
+      where p.country_code = v_country and not coalesce(p.is_demo, false)
+        and lc_name_key(p.name) = lc_name_key(v_name)
+        and (p.expa_lc_id is null or v_expa is null)
+      limit 1;
+      if v_target is not null and v_expa is not null then
+        update projects set expa_lc_id = v_expa where id = v_target and expa_lc_id is null;
+      end if;
+    end if;
+    if v_target is null then
+      return jsonb_build_object('status', case when v_role = 'president' then 'create_lc' else 'lc_missing' end,
+                                'kind', 'lc', 'name', v_name);
+    end if;
+    if exists (select 1 from team_members where project_id = v_target and user_id = v_uid) then
+      return jsonb_build_object('status', 'already', 'kind', 'lc', 'id', v_target, 'name', v_title);
+    end if;
+  elsif v_kind = 'mc' then
+    v_role := case when v_role = 'mcp' then 'mcp' when v_role = 'vp_finance' then 'vp_finance' else 'member' end;
+    if v_expa is not null then
+      select id, name into v_target, v_title from mcs where expa_mc_id = v_expa;
+    end if;
+    if v_target is null and v_country is not null then
+      select id, name into v_target, v_title from mcs
+      where country_code = v_country and (expa_mc_id is null or v_expa is null);
+      if v_target is not null and v_expa is not null then
+        update mcs set expa_mc_id = v_expa where id = v_target and expa_mc_id is null;
+      end if;
+    end if;
+    if v_target is null then
+      return jsonb_build_object('status', case when v_role = 'mcp' then 'create_mc' else 'mc_missing' end,
+                                'kind', 'mc', 'name', v_name);
+    end if;
+    if exists (select 1 from mc_members where mc_id = v_target and user_id = v_uid) then
+      return jsonb_build_object('status', 'already', 'kind', 'mc', 'id', v_target, 'name', v_title);
+    end if;
+  else
+    return jsonb_build_object('status', 'none');
+  end if;
+
+  -- Their profile, from EXPA, when they have none yet.
+  v_full  := coalesce(nullif(trim(v_profile ->> 'fullName'), ''),
+                      (select split_part(email, '@', 1) from auth.users where id = v_uid), 'Member');
+  v_parts := regexp_split_to_array(v_full, '\s+');
+  v_photo := v_profile ->> 'photoUrl';
+  insert into user_profiles (id, name, role, avatar_initials, avatar_color, avatar_url, country_code)
+  values (v_uid, left(v_full, 120), 'member',
+          upper(left(v_parts[1], 1) || case when cardinality(v_parts) > 1 then left(v_parts[cardinality(v_parts)], 1) else '' end),
+          '#B4D4E3', case when v_photo ~* '^https://' then v_photo end, v_country)
+  on conflict (id) do nothing;
+  if p_timezone is not null and length(p_timezone) between 1 and 64 then
+    insert into user_settings (user_id, timezone) values (v_uid, p_timezone) on conflict (user_id) do nothing;
+  end if;
+
+  if v_kind = 'lc' then
+    v_dep := _expa_department(v_target, v_pl ->> 'department');
+    insert into team_members (project_id, user_id, role, lab_role_id, department_id)
+    values (v_target, v_uid, v_role,
+            (select id from lab_roles where project_id = v_target and is_system and permission_level = v_role limit 1),
+            v_dep)
+    on conflict (project_id, user_id) do nothing;
+    if v_role = 'vp' and v_dep is not null then
+      update departments set vp_user_id = v_uid where id = v_dep and vp_user_id is null;
+    end if;
+  else
+    insert into mc_members (mc_id, user_id, role) values (v_target, v_uid, v_role) on conflict do nothing;
+  end if;
+
+  return jsonb_build_object('status', 'joined', 'kind', v_kind, 'id', v_target, 'name', v_title, 'role', v_role);
+end;
+$$;
+
+revoke execute on function join_from_expa(text) from public, anon;
+grant  execute on function join_from_expa(text) to authenticated;
+
+
+CREATE OR REPLACE FUNCTION public.event_audience(p_event_id uuid)
+ RETURNS SETOF uuid
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  select tm.user_id
+  from lc_events e
+  join team_members tm on tm.project_id = e.project_id
+  where e.id = p_event_id and (auth_is_project_member(e.project_id) or current_setting('role') not in ('anon', 'authenticated'))
+    and case e.audience
+          when 'lc'         then true
+          when 'department' then tm.department_id = e.department_id
+                                 or exists (select 1 from departments d where d.id = e.department_id and d.vp_user_id = tm.user_id)
+          when 'role'       then case e.audience_role when 'exec' then tm.role in ('president', 'vp') else tm.role = e.audience_role end
+          when 'people'     then exists (select 1 from event_invitees i where i.event_id = e.id and i.user_id = tm.user_id)
+        end;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.lc_in_mc(p_project_id uuid, p_mc_id uuid)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  select exists (select 1 from projects where id = p_project_id and mc_id = p_mc_id and (auth_is_project_member(p_project_id) or is_mc_member(p_mc_id)));
+$function$;
+
+CREATE OR REPLACE FUNCTION public.checkin_period_start(p_project_id uuid, p_at timestamp with time zone DEFAULT now())
+ RETURNS date
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  with cfg as (
+    select coalesce((select checkin_period_weeks from projects where id = p_project_id), 2) * 7 as days
+  )
+  select (date '2024-01-01'
+          + (floor((date_trunc('week', p_at)::date - date '2024-01-01')::numeric / cfg.days) * cfg.days)::integer)
+  from cfg where auth_is_project_member(p_project_id) or current_setting('role') not in ('anon', 'authenticated');
+$function$;
+
+CREATE OR REPLACE FUNCTION public.set_university_account(p_project_id uuid, p_on boolean)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+begin
+  if not (is_lc_president(p_project_id)) then
+    raise exception 'Only the LC president can change this';
+  end if;
+  update projects set has_university_account = coalesce(p_on, false) where id = p_project_id;
+end;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.mark_finance_reviewed(p_project_id uuid, p_on date DEFAULT CURRENT_DATE)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+begin
+  if not is_lc_president(p_project_id) then raise exception 'Only the LC president can do this'; end if;
+  update projects set finance_reviewed_on = p_on where id = p_project_id;
+end;
+$function$;
+
+revoke execute on function _next_checkin_due(uuid, timestamptz) from public, anon, authenticated;
+drop policy if exists "receipts: read own, finance lead, department VP" on storage.objects;
+create policy "receipts: LC owner and department reviewers" on storage.objects for select to authenticated using (
+  bucket_id = 'receipts' and (
+    (storage.foldername(name))[2] = auth.uid()::text
+    or is_lc_president(_try_uuid((storage.foldername(name))[1]))
+    or exists (select 1 from expense_claims c where c.receipt_path = storage.objects.name
+      and c.department_id in (select led_department_ids(c.project_id)))
+    or exists (select 1 from finance_entries e where e.receipt_path = storage.objects.name
+      and e.department_id in (select led_department_ids(e.project_id)))
+  )
+);
+notify pgrst, 'reload schema';
+
+create or replace function _expa_id_free(p_kind text, p_id text)
+returns boolean language sql stable security definer set search_path = public as $$
+select exists (select 1 from expa_connections where user_id = auth.uid()
+  and profile #>> '{placement,kind}' = p_kind and profile #>> '{placement,expaId}' = p_id)
+and case when p_kind = 'lc' then not exists (select 1 from projects where expa_lc_id = p_id)
+  when p_kind = 'mc' then not exists (select 1 from mcs where expa_mc_id = p_id)
+  else false end;
+$$;
+
+-- Writes must use the same department boundary as reads.
+drop policy if exists "department adds exchanges" on exchanges;
+create policy "department exec adds exchanges" on exchanges for insert with check (
+  created_by = auth.uid() and can_work_on_exchange(project_id, department_id, owner_id)
+);
+drop policy if exists "members add partners for their department" on partners;
+create policy "department exec adds partners" on partners for insert with check (
+  created_by = auth.uid() and partner_visible(project_id, department_id, owner_id)
+);
+drop policy if exists "people who can see a partner can update it" on partners;
+create policy "department exec updates partners" on partners for update
+  using (partner_visible(project_id, department_id, owner_id))
+  with check (partner_visible(project_id, department_id, owner_id));
+
+CREATE OR REPLACE FUNCTION public.lc_compliance(p_project_id uuid)
+ RETURNS TABLE(balance numeric, currency text, approvals_12m integer, meetings_12m integer, boa_members integer, university_affiliated boolean, debt_plan text, checks jsonb)
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+#variable_conflict use_column
+begin
+  if not is_lc_president(p_project_id) then
+    return;
+  end if;
+  return query
+  select
+    -- Income and the opening balance add; expenses subtract.
+    coalesce((select sum(case when f.type = 'expense' then -f.amount else f.amount end) from finance_entries f where f.project_id = p_project_id), 0),
+    (select p.currency from projects p where p.id = p_project_id),
+    (select count(*)::int from exchanges e where e.project_id = p_project_id
+       and e.product in ('ogv', 'ogta', 'ogte') and e.approved_at > current_date - 365),
+    (select count(*)::int from partner_activities a join partners pa on pa.id = a.partner_id
+       where pa.project_id = p_project_id and a.kind = 'meeting' and a.happened_on > current_date - 365),
+    coalesce((select i.boa_members::int from lc_compliance_info i where i.project_id = p_project_id), 0),
+    coalesce((select i.university_affiliated from lc_compliance_info i where i.project_id = p_project_id), false),
+    (select i.debt_plan from lc_compliance_info i where i.project_id = p_project_id),
+    coalesce((select jsonb_agg(jsonb_build_object('kind', c.kind, 'month', c.month, 'done_on', c.done_on) order by c.month)
+              from lc_compliance_checks c where c.project_id = p_project_id and c.month > current_date - 400), '[]'::jsonb);
+end;
+$function$;
+
+-- ════════════════════════════════════════════════════════════════════════════
+-- 20261119001_expa_roles_no_codes.sql
+-- ════════════════════════════════════════════════════════════════════════════
+-- Migration 079: EXPA decides where you belong and your role. No codes.
+--
+--   join_from_expa     at every EXPA sign-in, not only the first:
+--                        * LC: department and VP / member follow EXPA (the LCP
+--                          is never changed from EXPA; handing it over is a step
+--                          of its own).
+--                        * MC: if it isn't on the app yet, whoever signs in first
+--                          sets it up from EXPA (name, country), in their own
+--                          EXPA role: an MC VP Finance becomes its VP Finance,
+--                          not its MCP. Signing in again brings the role in line
+--                          with EXPA. An MC can be without an MCP until its MCP
+--                          signs in.
+--   LCs and MCs        an LC belongs to its country's MC automatically (by
+--                      country), when either is set up or its country changes.
+--                      The LC and member codes are no longer needed.
+--
+-- The role guards let join_from_expa through with a flag it sets for its own
+-- transaction (app.expa_sync); API callers can't set it.
+
+create or replace function _team_members_role_guard()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_level text;
+  v_caller_is_president boolean;
+begin
+  -- Keep role (permission) and lab_role_id (title) consistent.
+  if tg_op = 'INSERT' or new.lab_role_id is distinct from old.lab_role_id then
+    if new.lab_role_id is not null then
+      select permission_level into v_level from lab_roles
+      where id = new.lab_role_id and project_id = new.project_id;
+      if v_level is null then
+        raise exception 'Role does not belong to this LC';
+      end if;
+      new.role := v_level;
+    end if;
+  elsif new.role is distinct from old.role then
+    select id into new.lab_role_id from lab_roles
+    where project_id = new.project_id and is_system and permission_level = new.role
+    limit 1;
+  end if;
+
+  if tg_op = 'UPDATE' and auth.uid() is not null and not coalesce(current_setting('app.expa_sync', true), '') = 'on' then
+    v_caller_is_president := exists (
+      select 1 from team_members
+      where project_id = new.project_id and user_id = auth.uid() and role = 'president'
+    );
+    -- Only the president changes roles; members may only change their own department.
+    if (new.role is distinct from old.role) and not v_caller_is_president then
+      raise exception 'Only the LC president can change roles';
+    end if;
+    if (new.department_id is distinct from old.department_id)
+       and not v_caller_is_president and new.user_id <> auth.uid() then
+      raise exception 'Only the LC president can move other members between departments';
+    end if;
+    -- Never leave an LC without a president.
+    if old.role = 'president' and new.role <> 'president' and not exists (
+      select 1 from team_members
+      where project_id = new.project_id and role = 'president' and user_id <> new.user_id
+    ) then
+      raise exception 'An LC needs at least one president';
+    end if;
+  end if;
+
+  if new.department_id is not null and not exists (
+    select 1 from departments where id = new.department_id and project_id = new.project_id
+  ) then
+    raise exception 'Department does not belong to this LC';
+  end if;
+
+  return new;
+end;
+$$;
+
+create or replace function mc_members_keep_an_mcp()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  -- join_from_expa may leave an MC without an MCP until the MCP signs in with EXPA.
+  if old.role = 'mcp' and not coalesce(current_setting('app.expa_sync', true), '') = 'on'
+     and (tg_op = 'DELETE' or new.role <> 'mcp')
+     and exists (select 1 from mcs where id = old.mc_id)         -- not when the whole MC is deleted
+     and not exists (select 1 from mc_members where mc_id = old.mc_id and role = 'mcp' and user_id <> old.user_id)
+  then
+    raise exception 'The MC needs an MCP. Hand it over to someone on the team before you leave.';
+  end if;
+  if tg_op = 'DELETE' then
+    -- Someone who leaves can't accept a handover any more.
+    update mcs set handover_to = null, handover_offered_at = null where id = old.mc_id and handover_to = old.user_id;
+    return old;
+  end if;
+  return new;
+end;
+$$;
+
+create or replace function join_from_expa(p_timezone text default null)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid      uuid := auth.uid();
+  v_profile  jsonb;
+  v_pl       jsonb;
+  v_kind     text;
+  v_expa     text;
+  v_name     text;
+  v_country  text;
+  v_role     text;
+  v_target   uuid;
+  v_title    text;
+  v_dep      uuid;
+  v_full     text;
+  v_parts    text[];
+  v_photo    text;
+  v_cur_role text;
+  v_cur_dep  uuid;
+  v_updated  boolean := false;
+begin
+  if v_uid is null then raise exception 'Not signed in'; end if;
+
+  select profile into v_profile from expa_connections where user_id = v_uid;
+  v_pl := v_profile -> 'placement';
+  if v_pl is null or jsonb_typeof(v_pl) <> 'object' then
+    return jsonb_build_object('status', 'none');
+  end if;
+  v_kind    := v_pl ->> 'kind';
+  v_expa    := nullif(trim(v_pl ->> 'expaId'), '');
+  v_name    := nullif(trim(v_pl ->> 'name'), '');
+  v_country := upper(nullif(trim(v_pl ->> 'country'), ''));
+  if v_country !~ '^[A-Z]{2}$' then v_country := null; end if;
+  v_role    := v_pl ->> 'role';
+
+  -- Find the LC or MC.
+  if v_kind = 'lc' then
+    if v_role is null or v_role not in ('president', 'vp', 'member') then v_role := 'member'; end if;
+    if v_expa is not null then
+      select id, name into v_target, v_title from projects where expa_lc_id = v_expa;
+    end if;
+    if v_target is null and v_country is not null and lc_name_key(v_name) <> '' then
+      select p.id, p.name into v_target, v_title from projects p
+      where p.country_code = v_country and not coalesce(p.is_demo, false)
+        and lc_name_key(p.name) = lc_name_key(v_name)
+        and (p.expa_lc_id is null or v_expa is null)
+      limit 1;
+      if v_target is not null and v_expa is not null then
+        update projects set expa_lc_id = v_expa where id = v_target and expa_lc_id is null;
+      end if;
+    end if;
+    if v_target is null then
+      return jsonb_build_object('status', case when v_role = 'president' then 'create_lc' else 'lc_missing' end,
+                                'kind', 'lc', 'name', v_name);
+    end if;
+    select role, department_id into v_cur_role, v_cur_dep from team_members where project_id = v_target and user_id = v_uid;
+    if found then
+      -- Already in: department and VP / member follow EXPA. The LCP is never
+      -- changed from EXPA (an LC has one, handed over on purpose).
+      perform set_config('app.expa_sync', 'on', true);
+      v_dep := _expa_department(v_target, v_pl ->> 'department');
+      if v_dep is not null and v_dep is distinct from v_cur_dep then
+        update team_members set department_id = v_dep where project_id = v_target and user_id = v_uid;
+        v_updated := true;
+      end if;
+      if v_cur_role <> 'president' and v_role in ('vp', 'member') and v_role <> v_cur_role then
+        update team_members
+           set role = v_role,
+               lab_role_id = (select id from lab_roles where project_id = v_target and is_system and permission_level = v_role limit 1)
+         where project_id = v_target and user_id = v_uid;
+        if v_role = 'member' then
+          update departments set vp_user_id = null where project_id = v_target and vp_user_id = v_uid;
+        end if;
+        v_updated := true;
+      end if;
+      if v_role = 'vp' and v_cur_role <> 'president' and coalesce(v_dep, v_cur_dep) is not null then
+        update departments set vp_user_id = v_uid where id = coalesce(v_dep, v_cur_dep) and vp_user_id is null;
+      end if;
+      perform set_config('app.expa_sync', '', true);
+      return jsonb_build_object('status', 'already', 'kind', 'lc', 'id', v_target, 'name', v_title,
+                                'role', case when v_cur_role = 'president' then 'president' else v_role end, 'updated', v_updated);
+    end if;
+  elsif v_kind = 'mc' then
+    v_role := case when v_role = 'mcp' then 'mcp' when v_role = 'vp_finance' then 'vp_finance' else 'member' end;
+    if v_expa is not null then
+      select id, name into v_target, v_title from mcs where expa_mc_id = v_expa;
+    end if;
+    if v_target is null and v_country is not null then
+      select id, name into v_target, v_title from mcs
+      where country_code = v_country and (expa_mc_id is null or v_expa is null);
+      if v_target is not null and v_expa is not null then
+        update mcs set expa_mc_id = v_expa where id = v_target and expa_mc_id is null;
+      end if;
+    end if;
+    -- Not on the app yet: anyone on the MC sets it up from EXPA (no codes), in
+    -- their own EXPA role. Until the MCP signs in, it can be without an MCP.
+    if v_target is null then
+      if v_country is null then
+        return jsonb_build_object('status', 'mc_missing', 'kind', 'mc', 'name', v_name);
+      end if;
+      -- EXPA's office name, as "AIESEC in …" (the MCP can rename it).
+      v_title := left(case when v_name ~* '^aiesec' then v_name else 'AIESEC in ' || coalesce(v_name, v_country) end, 80);
+      begin
+        insert into mcs (name, country_code, created_by, expa_mc_id) values (v_title, v_country, v_uid, v_expa)
+        returning id into v_target;
+      exception when unique_violation then
+        select id, name into v_target, v_title from mcs where country_code = v_country;
+      end;
+    end if;
+    select role into v_cur_role from mc_members where mc_id = v_target and user_id = v_uid;
+    if found then
+      -- Already in: the role follows EXPA (an MC finance VP who set the MC up becomes its VP Finance).
+      if v_role <> v_cur_role then
+        perform set_config('app.expa_sync', 'on', true);
+        update mc_members set role = v_role where mc_id = v_target and user_id = v_uid;
+        perform set_config('app.expa_sync', '', true);
+        v_updated := true;
+      end if;
+      return jsonb_build_object('status', 'already', 'kind', 'mc', 'id', v_target, 'name', v_title, 'role', v_role, 'updated', v_updated);
+    end if;
+  else
+    return jsonb_build_object('status', 'none');
+  end if;
+
+  -- Their profile, from EXPA, when they have none yet.
+  v_full  := coalesce(nullif(trim(v_profile ->> 'fullName'), ''),
+                      (select split_part(email, '@', 1) from auth.users where id = v_uid), 'Member');
+  v_parts := regexp_split_to_array(v_full, '\s+');
+  v_photo := v_profile ->> 'photoUrl';
+  insert into user_profiles (id, name, role, avatar_initials, avatar_color, avatar_url, country_code)
+  values (v_uid, left(v_full, 120), 'member',
+          upper(left(v_parts[1], 1) || case when cardinality(v_parts) > 1 then left(v_parts[cardinality(v_parts)], 1) else '' end),
+          '#B4D4E3', case when v_photo ~* '^https://' then v_photo end, v_country)
+  on conflict (id) do nothing;
+  if p_timezone is not null and length(p_timezone) between 1 and 64 then
+    insert into user_settings (user_id, timezone) values (v_uid, p_timezone) on conflict (user_id) do nothing;
+  end if;
+
+  if v_kind = 'lc' then
+    v_dep := _expa_department(v_target, v_pl ->> 'department');
+    insert into team_members (project_id, user_id, role, lab_role_id, department_id)
+    values (v_target, v_uid, v_role,
+            (select id from lab_roles where project_id = v_target and is_system and permission_level = v_role limit 1),
+            v_dep)
+    on conflict (project_id, user_id) do nothing;
+    if v_role = 'vp' and v_dep is not null then
+      update departments set vp_user_id = v_uid where id = v_dep and vp_user_id is null;
+    end if;
+  else
+    insert into mc_members (mc_id, user_id, role) values (v_target, v_uid, v_role) on conflict do nothing;
+  end if;
+
+  return jsonb_build_object('status', 'joined', 'kind', v_kind, 'id', v_target, 'name', v_title, 'role', v_role);
+end;
+$$;
+
+revoke execute on function join_from_expa(text) from public, anon;
+grant  execute on function join_from_expa(text) to authenticated;
+
+-- ── An LC belongs to its country's MC ───────────────────────────────────────
+
+create or replace function _projects_mc_by_country()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if new.mc_id is null and new.country_code is not null and not coalesce(new.is_demo, false) then
+    new.mc_id := (select id from mcs where country_code = new.country_code);
+  end if;
+  return new;
+end;
+$$;
+revoke execute on function _projects_mc_by_country() from public, anon, authenticated;
+
+drop trigger if exists trg_projects_mc_by_country on projects;
+create trigger trg_projects_mc_by_country
+  before insert or update of country_code on projects
+  for each row execute function _projects_mc_by_country();
+
+create or replace function _mcs_link_country_lcs()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if new.country_code is not null then
+    update projects set mc_id = new.id
+     where mc_id is null and country_code = new.country_code and not coalesce(is_demo, false);
+  end if;
+  return new;
+end;
+$$;
+revoke execute on function _mcs_link_country_lcs() from public, anon, authenticated;
+
+drop trigger if exists trg_mcs_link_country_lcs on mcs;
+create trigger trg_mcs_link_country_lcs
+  after insert or update of country_code on mcs
+  for each row execute function _mcs_link_country_lcs();
+
+-- LCs already on the app join their country's MC now.
+update projects p set mc_id = m.id
+  from mcs m
+ where p.mc_id is null and p.country_code = m.country_code and not coalesce(p.is_demo, false);
+
+notify pgrst, 'reload schema';
+
+-- ════════════════════════════════════════════════════════════════════════════
+-- 20261119002_mc_budget.sql
+-- ════════════════════════════════════════════════════════════════════════════
+-- Migration 080: the MC's own budget, budget vs actuals (as in the MC Budget Tool sheet).
+--
+--   mc_budget_lines     one row per account code in a fiscal year (July to June;
+--                       fy_start 2026 is "26.27"). A line can have sub-lines
+--                       (6251 Strategic Fund > 6251-01 ...), one level deep.
+--                       prev_budget  last year's budget (Budget 25.26)
+--                       budget       this year's budget (Budget 26.27)
+--                       month_budgets the plan per month, July first (optional)
+--                       notes        comments on the line
+--   mc_budget_payments  the actuals: any number of payments per line, each with
+--                       a date, the amount spent, what it was, tags (for
+--                       example "FallCo 2026") and a comment. A negative amount
+--                       is a refund.
+--
+--   Who reads: the MCP and the MC VP Finance of that MC. Nobody else, and no LC.
+--   Who writes: the MC VP Finance; the MCP too while the MC has no VP Finance.
+--   LC accounts stay private to their LC (migration 20261110001): this is only
+--   the MC's own money.
+--
+-- Grants are written out: some projects don't expose new objects automatically.
+
+create table if not exists mc_budget_lines (
+  id            uuid primary key default gen_random_uuid(),
+  mc_id         uuid not null references mcs(id) on delete cascade,
+  fy_start      int  not null check (fy_start between 2000 and 2100),
+  code          text not null check (length(trim(code)) between 1 and 20),
+  name          text not null check (length(trim(name)) between 1 and 120),
+  parent_id     uuid references mc_budget_lines(id) on delete cascade,
+  prev_budget   numeric(14, 2),
+  budget        numeric(14, 2) not null default 0,
+  month_budgets numeric(14, 2)[] check (month_budgets is null or (array_ndims(month_budgets) = 1 and cardinality(month_budgets) = 12)),
+  notes         text check (notes is null or length(notes) <= 2000),
+  sort_order    int  not null default 0,
+  created_by    uuid references auth.users(id) on delete set null default auth.uid(),
+  created_at    timestamptz not null default now(),
+  updated_at    timestamptz not null default now(),
+  unique (mc_id, fy_start, code)
+);
+create index if not exists mc_budget_lines_mc_fy_idx on mc_budget_lines (mc_id, fy_start, sort_order);
+
+create table if not exists mc_budget_payments (
+  id          uuid primary key default gen_random_uuid(),
+  line_id     uuid not null references mc_budget_lines(id) on delete cascade,
+  mc_id       uuid not null references mcs(id) on delete cascade,
+  paid_on     date not null,
+  amount      numeric(14, 2) not null check (amount <> 0),
+  description text not null check (length(trim(description)) between 1 and 200),
+  tags        text[] not null default '{}' check (cardinality(tags) <= 10),
+  comment     text check (comment is null or length(comment) <= 2000),
+  created_by  uuid references auth.users(id) on delete set null default auth.uid(),
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now()
+);
+create index if not exists mc_budget_payments_line_idx on mc_budget_payments (line_id, paid_on);
+create index if not exists mc_budget_payments_mc_idx   on mc_budget_payments (mc_id, paid_on);
+
+-- ── Who may read and write ───────────────────────────────────────────────────
+
+create or replace function can_read_mc_budget(p_mc_id uuid)
+returns boolean
+language sql
+security definer
+stable
+set search_path = public
+as $$
+  select exists (select 1 from mc_members where mc_id = p_mc_id and user_id = auth.uid() and role in ('mcp', 'vp_finance'));
+$$;
+
+create or replace function can_keep_mc_budget(p_mc_id uuid)
+returns boolean
+language sql
+security definer
+stable
+set search_path = public
+as $$
+  select exists (select 1 from mc_members where mc_id = p_mc_id and user_id = auth.uid() and role = 'vp_finance')
+      or (exists (select 1 from mc_members where mc_id = p_mc_id and user_id = auth.uid() and role = 'mcp')
+          and not exists (select 1 from mc_members where mc_id = p_mc_id and role = 'vp_finance'));
+$$;
+
+-- ── Keeping rows consistent ──────────────────────────────────────────────────
+
+-- A sub-line sits under a top-level line of the same MC and year.
+create or replace function _mc_budget_lines_check()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+declare
+  v_parent mc_budget_lines;
+begin
+  new.code := trim(new.code);
+  new.name := trim(new.name);
+  new.updated_at := now();
+  if new.parent_id is not null then
+    if new.parent_id = new.id then raise exception 'A line can''t sit under itself'; end if;
+    select * into v_parent from mc_budget_lines where id = new.parent_id;
+    if not found or v_parent.mc_id <> new.mc_id or v_parent.fy_start <> new.fy_start then
+      raise exception 'A sub-line must sit under a line of the same budget year';
+    end if;
+    if v_parent.parent_id is not null then raise exception 'Sub-lines go one level deep'; end if;
+    if exists (select 1 from mc_budget_lines where parent_id = new.id) then
+      raise exception 'This line has sub-lines, so it can''t become one';
+    end if;
+  end if;
+  if tg_op = 'UPDATE' and (new.mc_id <> old.mc_id or new.fy_start <> old.fy_start) then
+    raise exception 'A line stays in its MC and budget year';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists mc_budget_lines_check on mc_budget_lines;
+create trigger mc_budget_lines_check before insert or update on mc_budget_lines
+  for each row execute function _mc_budget_lines_check();
+
+-- A payment belongs to its line's MC, and falls inside that line's year (1 July to 30 June).
+create or replace function _mc_budget_payments_check()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+declare
+  v_line mc_budget_lines;
+begin
+  select * into v_line from mc_budget_lines where id = new.line_id;
+  if not found then raise exception 'No such budget line'; end if;
+  new.mc_id := v_line.mc_id;
+  new.description := trim(new.description);
+  new.tags := coalesce((select array_agg(distinct t order by t) from unnest(new.tags) x, lateral (select trim(x) as t) y where t <> '' and length(t) <= 40), '{}');
+  new.updated_at := now();
+  if new.paid_on < make_date(v_line.fy_start, 7, 1) or new.paid_on > make_date(v_line.fy_start + 1, 6, 30) then
+    raise exception 'The date must fall in the budget year (1 July % to 30 June %)', v_line.fy_start, v_line.fy_start + 1;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists mc_budget_payments_check on mc_budget_payments;
+create trigger mc_budget_payments_check before insert or update on mc_budget_payments
+  for each row execute function _mc_budget_payments_check();
+
+-- ── Row-level security ───────────────────────────────────────────────────────
+
+alter table mc_budget_lines    enable row level security;
+alter table mc_budget_payments enable row level security;
+
+drop policy if exists "mc finance reads the budget"  on mc_budget_lines;
+drop policy if exists "mc finance adds lines"        on mc_budget_lines;
+drop policy if exists "mc finance edits lines"       on mc_budget_lines;
+drop policy if exists "mc finance removes lines"     on mc_budget_lines;
+create policy "mc finance reads the budget" on mc_budget_lines for select using (can_read_mc_budget(mc_id));
+create policy "mc finance adds lines"       on mc_budget_lines for insert with check (can_keep_mc_budget(mc_id));
+create policy "mc finance edits lines"      on mc_budget_lines for update using (can_keep_mc_budget(mc_id)) with check (can_keep_mc_budget(mc_id));
+create policy "mc finance removes lines"    on mc_budget_lines for delete using (can_keep_mc_budget(mc_id));
+
+drop policy if exists "mc finance reads payments"    on mc_budget_payments;
+drop policy if exists "mc finance records payments"  on mc_budget_payments;
+drop policy if exists "mc finance edits payments"    on mc_budget_payments;
+drop policy if exists "mc finance removes payments"  on mc_budget_payments;
+create policy "mc finance reads payments"   on mc_budget_payments for select using (can_read_mc_budget(mc_id));
+-- The trigger sets mc_id from the line, so checking it covers the line's MC.
+create policy "mc finance records payments" on mc_budget_payments for insert with check (can_keep_mc_budget(mc_id));
+create policy "mc finance edits payments"   on mc_budget_payments for update using (can_keep_mc_budget(mc_id)) with check (can_keep_mc_budget(mc_id));
+create policy "mc finance removes payments" on mc_budget_payments for delete using (can_keep_mc_budget(mc_id));
+
+revoke all on table mc_budget_lines, mc_budget_payments from anon;
+grant select, insert, update, delete on table mc_budget_lines, mc_budget_payments to authenticated;
+
+revoke execute on function can_read_mc_budget(uuid)        from public, anon;
+revoke execute on function can_keep_mc_budget(uuid)        from public, anon;
+revoke execute on function _mc_budget_lines_check()        from public, anon, authenticated;
+revoke execute on function _mc_budget_payments_check()     from public, anon, authenticated;
+grant  execute on function can_read_mc_budget(uuid)        to authenticated;
+grant  execute on function can_keep_mc_budget(uuid)        to authenticated;
+
+notify pgrst, 'reload schema';
+

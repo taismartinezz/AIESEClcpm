@@ -102,24 +102,6 @@ test.describe('8 · small UI bugs', () => {
   })
 })
 
-test('sign-up accepts a name filled in by browser autofill', async ({ page }) => {
-  await page.route('**/auth/v1/signup**', (route) => route.fulfill({
-    status: 200, contentType: 'application/json',
-    body: JSON.stringify({ user: { id: 'signup-user', identities: [] }, session: null }),
-  }))
-  await page.goto('/login')
-  await page.getByRole('link', { name: /create one|sign up|create an account/i }).or(page.getByRole('button', { name: /create one|sign up|create an account/i })).first().click({ timeout: 10000 })
-  await expect(page.getByLabel('Full name')).toBeVisible()
-  // Autofill sets the boxes without the typing events React listens to.
-  await page.evaluate(() => {
-    const set = (label: string, v: string) => { (document.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement).value = v }
-    set('Full name', 'Tais Martinez'); set('Email', 'tais@example.com'); set('Password', 'long-enough-password')
-  })
-  await page.getByRole('button', { name: 'Create account' }).click()
-  await expect(page.getByText('Please enter your full name.')).toHaveCount(0)
-  await expect(page.getByText('Please enter a valid email address.')).toHaveCount(0)
-})
-
 test('the Calendar (formerly Scheduling) offers Connect Google Calendar', async ({ page }) => {
   await setupAuthMocks(page, 'member', { tables: { schedule_events: [], user_availability: [], meeting_proposals: [] } })
   await page.goto('/scheduling')
@@ -128,7 +110,31 @@ test('the Calendar (formerly Scheduling) offers Connect Google Calendar', async 
   await page.getByRole('button', { name: 'Availability' }).first().click()
   const card = page.getByRole('region', { name: 'Google Calendar' })
   await expect(card.getByRole('button', { name: 'Connect Google Calendar' })).toBeVisible()
-  await expect(card.getByText(/Read-only. Only you see your Google events/)).toBeVisible()
+  await expect(card.getByText(/Only you see your Google events/)).toBeVisible()
+})
+
+test.describe('LC events in Google Calendar', () => {
+  test('a read-only connection is asked to reconnect to add LC events', async ({ page }) => {
+    await setupAuthMocks(page, 'member', { rpc: { google_calendar_status: [{ connected_at: '2026-10-01', google_email: 'tais@gmail.com', can_add_events: false, add_events: true }] } })
+    await page.goto('/settings#google-calendar')
+    await expect(page.getByRole('button', { name: 'Reconnect to add LC events' })).toBeVisible({ timeout: 10000 })
+    await expect(page.getByRole('checkbox', { name: /Add my LC's events/ })).toHaveCount(0)
+  })
+
+  test('a full connection gets the switch, and turning it off takes the events out', async ({ page }) => {
+    await setupAuthMocks(page, 'member', { rpc: { google_calendar_status: [{ connected_at: '2026-10-01', google_email: 'tais@gmail.com', can_add_events: true, add_events: true }] } })
+    let body = ''
+    await page.route('**/api/google/add-events', async (route) => {
+      body = route.request().postData() ?? ''
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ added: 0, updated: 0, removed: 3, failed: 0, errors: [] }) })
+    })
+    await page.goto('/settings#google-calendar')
+    const box = page.getByRole('checkbox', { name: /Add my LC's events to my Google Calendar/ })
+    await expect(box).toBeChecked({ timeout: 10000 })
+    await box.uncheck()
+    await expect(page.getByText(/3 removed from your Google Calendar/)).toBeVisible()
+    expect(body).toBe('{"on":false}')
+  })
 })
 
 test('Google sign-in: the /auth/callback?code=… return lands in the app, not on a login error', async ({ page }) => {
@@ -144,6 +150,7 @@ test.describe('Email sign-in', () => {
     let resent = false
     await page.route('**/auth/v1/resend**', (r) => { resent = true; return r.fulfill({ status: 200, contentType: 'application/json', body: '{}' }) })
     await page.goto('/login')
+    await page.getByRole('button', { name: /signed up before with email or google/i }).click({ timeout: 10000 })
     await page.getByLabel('Email').fill('new@example.com')
     await page.locator('input[aria-label="Password"]').fill('long-enough-password')
     await page.getByRole('button', { name: /continue with email/i }).click()

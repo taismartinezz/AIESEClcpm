@@ -36,28 +36,24 @@ async function loadItems(role: UserRole, projectId: string, userId: string, ledD
     ];
   }
   if (role === "vp") {
-    const [exchanges, partners, goals, events, slots, checkins] = await Promise.all([
+    const [exchanges, partners, goals, events, slots] = await Promise.all([
       count(supabase.from("exchanges").select("id", head).eq("project_id", projectId)),
       count(supabase.from("partners").select("id", head).eq("project_id", projectId)),
       ledDepartmentIds.length ? count(supabase.from("goals").select("id", head).eq("project_id", projectId).in("department_id", ledDepartmentIds)) : Promise.resolve(0),
       count(supabase.from("lc_events").select("id", head).eq("project_id", projectId).eq("created_by", userId)),
       count(supabase.from("tabling_slots").select("id", head).eq("project_id", projectId).eq("created_by", userId)),
-      count(supabase.from("checkins").select("id", head).eq("project_id", projectId).eq("user_id", userId)),
     ]);
     return [
       { id: "import", label: "Import your department's tracker", href: "/pipeline", done: exchanges + partners > 0 },
       { id: "goals", label: "Set a goal for your department", href: "/goals", done: goals > 0 },
       { id: "plan", label: "Plan an event or a tabling shift", href: "/tabling", done: events + slots > 0 },
-      { id: "checkin", label: "Do your first check-in", href: "/checkin", done: checkins > 0 },
     ];
   }
-  const [checkins, signups, profile] = await Promise.all([
-    count(supabase.from("checkins").select("id", head).eq("project_id", projectId).eq("user_id", userId)),
+  const [signups, profile] = await Promise.all([
     count(supabase.from("tabling_signups").select("slot_id", head).eq("project_id", projectId).eq("user_id", userId)),
     supabase.from("user_profiles").select("avatar_url, bio").eq("id", userId).maybeSingle(),
   ]);
   return [
-    { id: "checkin", label: "Do your first check-in", href: "/checkin", done: checkins > 0 },
     { id: "tabling", label: "Sign up for a tabling shift", href: "/tabling", done: signups > 0 },
     { id: "profile", label: "Add a photo or a short bio", href: "/profile", done: Boolean(profile.data?.avatar_url || profile.data?.bio) },
   ];
@@ -66,8 +62,10 @@ async function loadItems(role: UserRole, projectId: string, userId: string, ledD
 const dismissKey = (projectId: string) => `aiesec_getting_started_dismissed:${projectId}`;
 
 /** Dashboard checklist; disappears when everything is done or it's dismissed. */
-export default function GettingStartedCard({ role, projectId, userId, ledDepartmentIds }: {
+export default function GettingStartedCard({ role, projectId, userId, ledDepartmentIds, onInviteShown }: {
   role: UserRole; projectId: string | null; userId: string | null; ledDepartmentIds: string[];
+  /** Whether "Invite your VPs" is on screen here (the dashboard doesn't ask twice). */
+  onInviteShown?: (shown: boolean) => void;
 }) {
   const [items, setItems] = useState<Item[] | null>(null);
   const [dismissed, setDismissed] = useState(() => {
@@ -94,7 +92,11 @@ export default function GettingStartedCard({ role, projectId, userId, ledDepartm
     return () => { cancelled = true; };
   }, [role, projectId, userId, ledKey, dismissed]);
 
-  if (dismissed || !items || items.every((i) => i.done) || !projectId) return null;
+  const hidden = dismissed || !items || items.every((i) => i.done) || !projectId;
+  const inviteShown = !hidden && Boolean(items?.some((i) => i.id === "vps" && !i.done));
+  // Before the early return: it has to run every render.
+  useEffect(() => { onInviteShown?.(inviteShown); }, [inviteShown, onInviteShown]);
+  if (hidden) return null;
   const n = items.filter((i) => i.done).length;
 
   function dismiss() {
@@ -103,7 +105,7 @@ export default function GettingStartedCard({ role, projectId, userId, ledDepartm
   }
 
   return (
-    <section aria-label="Getting started" style={{ backgroundColor: "var(--color-surface)", border: "1px solid var(--color-border)", borderRadius: 10, padding: "12px 14px" }}>
+    <section aria-label="Getting started" data-tour="getting-started" style={{ backgroundColor: "var(--color-surface)", border: "1px solid var(--color-border)", borderRadius: 10, padding: "12px 14px" }}>
       <header style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
         <h2 style={{ flex: 1, fontSize: 13, fontWeight: 700, color: "var(--color-navy)", margin: 0 }}>Getting started · {n} of {items.length}</h2>
         <button type="button" onClick={dismiss} aria-label="Hide getting started" style={{ background: "none", border: "none", cursor: "pointer", display: "flex", padding: 4 }}>

@@ -32,6 +32,13 @@ type ModalState =
   | { mode: "edit"; task: Task }
   | null;
 
+
+// All five columns side by side whenever each gets at least this much room;
+// narrower boards scroll sideways a column at a time.
+const MIN_COLUMN = 136;
+const COLUMN_GAP = 10;
+const GRID_FROM = MIN_COLUMN * 5 + COLUMN_GAP * 4;
+
 export default function TasksPage() {
   const { show: showUndoToast } = useUndoToast();
   const searchParams = useSearchParams();
@@ -342,7 +349,9 @@ export default function TasksPage() {
     if (updates.description !== undefined) db.description  = updates.description;
     if (updates.priority    !== undefined) db.priority     = updates.priority;
     if (updates.status      !== undefined) db.status       = updates.status;
-    if (updates.dueDate     !== undefined) db.due_date     = updates.dueDate || null;
+    // Clearing the due date sends dueDate: undefined, so check for the key.
+    if ("dueDate" in updates)              db.due_date     = updates.dueDate || null;
+    if ("departmentId" in updates)         db.department_id = updates.departmentId || null;
     if (updates.comments    !== undefined) db.comments     = updates.comments;
     if (updates.files       !== undefined) db.files        = updates.files;
     if (Object.keys(db).length > 0)
@@ -700,7 +709,7 @@ export default function TasksPage() {
         {isLabHome && (
           <div className="md:hidden flex items-center gap-2 overflow-x-auto py-2" style={{ scrollbarWidth: "none" }}>
             {sidebarSections.map((s) => (
-              <button key={s.id} onClick={s.onClick}
+              <button key={s.id} onClick={s.onClick} data-tour={`scope:${s.id}`}
                 style={{ flexShrink: 0, fontSize: 12, fontWeight: s.isActive ? 700 : 500, padding: "5px 12px", borderRadius: 20, border: `1px solid ${s.isActive ? s.color : "var(--color-border)"}`, backgroundColor: s.isActive ? `${s.color}18` : "transparent", color: s.isActive ? s.color : "var(--color-secondary)", cursor: "pointer", whiteSpace: "nowrap", fontFamily: "var(--font-roboto)" }}>
                 {s.label}
               </button>
@@ -765,19 +774,19 @@ export default function TasksPage() {
             <div ref={boardScrollRef} onScroll={checkBoardOverflow} style={{
               overflowX: boardWidth < 640 ? "visible" : "auto",
               WebkitOverflowScrolling: "touch",
-              scrollSnapType: boardWidth >= 640 && boardWidth < 1024 ? "x mandatory" : undefined,
+              scrollSnapType: boardWidth >= 640 && boardWidth < GRID_FROM ? "x mandatory" : undefined,
             }}>
               <div style={{
-                display: boardWidth >= 1024 ? "grid" : "flex",
+                display: boardWidth >= GRID_FROM ? "grid" : "flex",
                 flexDirection: boardWidth < 640 ? "column" : "row",
                 // One column per status (Backlog made it five); too narrow → the board scrolls sideways.
-                gridTemplateColumns: boardWidth >= 1024 ? `repeat(${STATUS_ORDER.length}, minmax(172px, 1fr))` : undefined,
-                gap: boardWidth >= 1024 ? 12 : 16,
+                gridTemplateColumns: boardWidth >= GRID_FROM ? `repeat(${STATUS_ORDER.length}, minmax(${MIN_COLUMN}px, 1fr))` : undefined,
+                gap: boardWidth >= GRID_FROM ? COLUMN_GAP : 16,
                 alignItems: "start",
               }}>
                 {STATUS_ORDER.map((status) => (
                   <div key={status} style={
-                    boardWidth >= 1024 ? {} :
+                    boardWidth >= GRID_FROM ? {} :
                     boardWidth < 640 ? { width: "100%", minWidth: 0 } :
                     { minWidth: 252, maxWidth: 280, flexShrink: 0, scrollSnapAlign: "start" }
                   }>
@@ -884,6 +893,9 @@ export default function TasksPage() {
 
       {selectedTask && (
         <TaskDetailPanel
+          // Remount when another task opens or the edit form saves, so the
+          // panel's local copies (title, description, due date) aren't stale.
+          key={`${selectedTask.id}:${selectedTask.updatedAt}`}
           task={selectedTask}
           parentTask={taskNavStack.length > 0 ? taskNavStack[taskNavStack.length - 1] : undefined}
           onClose={() => {

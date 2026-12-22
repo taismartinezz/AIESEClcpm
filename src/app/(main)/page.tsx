@@ -14,6 +14,7 @@ import Toast from "@/components/ui/Toast";
 import type { OverdueReminder } from "./_components/NeedsAttentionWidget";
 import { TodayWidget } from "./_components/TodayWidget";
 import { LcWinsWidget } from "./_components/LcWinsWidget";
+import NationalCard from "@/components/dashboard/NationalCard";
 import ThisWeekCard from "@/components/dashboard/ThisWeekCard";
 import GettingStartedCard from "@/components/dashboard/GettingStartedCard";
 import { DemoBanner } from "@/components/lc/DemoLc";
@@ -176,6 +177,8 @@ export default function DashboardPage() {
   const [overdueReminders, setOverdueReminders] = useState<OverdueReminder[]>([]);
   const [loading, setLoading]         = useState(isSupabaseConfigured);
   const [newMenuOpen, setNewMenuOpen] = useState(false);
+  // The checklist already says "Invite your VPs": the Next step card doesn't repeat it.
+  const [checklistAsksInvite, setChecklistAsksInvite] = useState(false);
   const [reminderModalOpen, setReminderModalOpen] = useState(false);
   const [remindersVersion, setRemindersVersion] = useState(0);
 
@@ -452,7 +455,7 @@ export default function DashboardPage() {
       {/* Greeting + action row */}
       <div style={{ marginBottom: 20 }}>
         <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 16 }}>
-          <div>
+          <div data-tour="dashboard-title">
             <h1 style={{ fontFamily: "var(--font-lora)", fontWeight: 700, fontSize: 22, margin: 0, lineHeight: 1.2, color: "var(--color-navy)" }}>
               {isLabHome || isPersonal ? (
                 <>
@@ -471,6 +474,7 @@ export default function DashboardPage() {
           <div style={{ position: "relative", flexShrink: 0, marginTop: 2 }}>
             <button
               onClick={() => setNewMenuOpen((o) => !o)}
+              data-tour="new-button" aria-expanded={newMenuOpen}
               style={{
                 display: "flex", alignItems: "center", gap: 6,
                 height: 36, padding: "0 14px",
@@ -548,10 +552,13 @@ export default function DashboardPage() {
 
         {isSupabaseConfigured && <DemoBanner />}
         {role && isSupabaseConfigured && (
-          <GettingStartedCard role={role} projectId={activeProjectId} userId={ctxUserId} ledDepartmentIds={ledDepartmentIds} />
+          <GettingStartedCard role={role} projectId={activeProjectId} userId={ctxUserId} ledDepartmentIds={ledDepartmentIds} onInviteShown={setChecklistAsksInvite} />
         )}
         {(role === "president" || role === "vp") && isSupabaseConfigured && (
           <ThisWeekCard projectId={activeProjectId} role={role} departments={departments} ledDepartmentIds={ledDepartmentIds} />
+        )}
+        {role && isSupabaseConfigured && (
+          <NationalCard projectId={activeProjectId} role={role} departments={departments} ledDepartmentIds={ledDepartmentIds} />
         )}
 
         {/* LC modules: finance, events and tabling: by role */}
@@ -567,7 +574,7 @@ export default function DashboardPage() {
 
         {/* A brand-new LC (just you): pulse, wins and opportunities can only be empty,
             so show the one thing that fills them instead. */}
-        {soloLc && (role === "president" || role === "vp") && (
+        {soloLc && (role === "vp" || (role === "president" && !checklistAsksInvite)) && (
           <section aria-label="Next step" style={{ backgroundColor: "var(--color-surface)", border: "1px solid var(--color-border)", borderLeft: "3px solid var(--color-navy)", borderRadius: 10, padding: "16px 18px", display: "flex", alignItems: "center", gap: 16, flexWrap: "wrap" }}>
             <div style={{ flex: 1, minWidth: 220 }}>
               <p style={{ fontSize: 11, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.06em", color: "var(--color-secondary)", margin: "0 0 4px" }}>Next step</p>

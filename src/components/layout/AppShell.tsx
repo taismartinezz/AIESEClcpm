@@ -2,19 +2,20 @@
 
 import type { UserProfileRecord, ProjectRecord } from "@/types/database-records";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { APP_NAME } from "@/lib/brand";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   LayoutDashboard, CheckSquare, FolderOpen, Users, Globe2, CalendarDays, Bell, ChevronDown, ChevronLeft, ChevronRight,
   LogOut, User as UserIcon, MoreHorizontal, Menu, X, Settings, CircleCheck, Plus, Search, MessageSquare, Check, Wallet,
-  LifeBuoy, HeartPulse, Plane, Handshake,
+  LifeBuoy, HeartPulse, Plane, Handshake, CalendarClock,
 } from "lucide-react";
 import { computeInitials } from "@/lib/utils";
-import type { User, SubProject, UserRole } from "@/types";
+import type { User, SubProject } from "@/types";
 import { supabase, isSupabaseConfigured, isPreview } from "@/lib/supabase";
 import { useMcs } from "@/hooks/useMcs";
+import { useDocumentTitle } from "@/hooks/useDocumentTitle";
 import WhatsNew from "@/components/ui/WhatsNew";
 import { getStoredProject, getStoredUser } from "@/lib/mock-data";
 import { ROLE_LABELS } from "@/lib/permissions";
@@ -25,12 +26,16 @@ import CountryPrompt from "@/components/ui/CountryPrompt";
 import SectionTabs, { sectionFor } from "@/components/layout/SectionTabs";
 import Avatar from "@/components/ui/Avatar";
 import CreateProjectModal from "@/components/projects/CreateProjectModal";
-import OnboardingModal, { useOnboarding, type TourRole } from "@/components/ui/OnboardingModal";
+import { TourHost, type TourRole } from "@/components/ui/OnboardingModal";
+import { NAV_ITEMS, NOT_IN_MORE, PRIMARY } from "@/lib/nav";
 import Tooltip from "@/components/ui/Tooltip";
 import GlobalSearch from "@/components/ui/GlobalSearch";
+import Helper from "@/components/helper/Helper";
 import { UndoToastProvider } from "@/context/UndoToastContext";
 import KeyboardShortcutsModal from "@/components/ui/KeyboardShortcutsModal";
 import ChatDock from "@/components/chat/ChatDock";
+import BrandLogo from "@/components/ui/BrandLogo";
+import { isAppModerator } from "@/lib/postAuthRedirect";
 
 function contrastTextColor(hex: string): "#000000" | "#ffffff" {
   if (!/^#[0-9A-Fa-f]{6}$/.test(hex)) return "#ffffff";
@@ -45,40 +50,33 @@ function contrastTextColor(hex: string): "#000000" | "#ffffff" {
 type NavItem = { href: string; label: string; icon: typeof LayoutDashboard };
 type NavGroup = { id: string; label: string | null; items: NavItem[]; foldedByDefault?: boolean };
 
-const NAV: Record<string, NavItem> = Object.fromEntries(([
-  ["/",           "Dashboard",  LayoutDashboard],
-  ["/tasks",      "Tasks",      CheckSquare    ],
-  ["/chat",       "Chat",       MessageSquare  ],
-  ["/reminders",  "Reminders",  CircleCheck    ],
-  // Calendar = Scheduling + Events + Tabling, People = Team + Members, Pipeline = Pipeline +
-  // Outreach + Goals, Drive = Files + Handover: one menu item each, tabs inside (SectionTabs).
-  ["/scheduling", "Calendar",   CalendarDays   ],
-  ["/pipeline",   "Pipeline",   Plane          ],
-  ["/partners",   "Partners",   Handshake      ],
-  ["/team",       "People",     Users          ],
-  ["/finance",    "Finance",    Wallet         ],
-  ["/drive",      "Drive",      FolderOpen     ],
-  ["/checkin",    "Check-in",   HeartPulse     ],
-  ["/mc",         "National (MC)", Globe2      ],
-] as const).map(([href, label, icon]) => [href, { href, label, icon }]));
-
-/**
- * What each role sees first; everything else sits under "More" (folded until
- * opened, or while you're on one of its pages). A member gets their own day to
- * day, a VP adds the department's tools, the president the LC-wide ones.
- */
-const PRIMARY: Record<UserRole, string[]> = {
-  member:    ["/", "/tasks", "/reminders", "/chat", "/scheduling", "/team", "/drive", "/checkin"],
-  vp:        ["/", "/tasks", "/reminders", "/chat", "/scheduling", "/pipeline", "/partners", "/team", "/finance", "/drive", "/checkin"],
-  president: ["/", "/tasks", "/reminders", "/chat", "/scheduling", "/pipeline", "/partners", "/team", "/finance", "/drive", "/checkin"],
+const ICONS: Record<string, typeof LayoutDashboard> = {
+  "/": LayoutDashboard, "/tasks": CheckSquare, "/chat": MessageSquare, "/reminders": CircleCheck,
+  "/scheduling": CalendarDays, "/pipeline": Plane, "/partners": Handshake, "/team": Users, "/finance": Wallet,
+  "/drive": FolderOpen, "/checkin": HeartPulse, "/plan": CalendarClock, "/mc": Globe2,
 };
+const NAV: Record<string, NavItem> = Object.fromEntries(NAV_ITEMS.map(({ href, label }) => [href, { href, label, icon: ICONS[href] }]));
+
+// Tab titles ("Tasks · LC Manager") for pages that aren't in the menu themselves.
+const TITLE_FOR: Record<string, string> = {
+  "/settings": "Settings", "/profile": "Profile", "/help": "Help", "/members": "People",
+  "/attendance": "Calendar", "/tabling": "Calendar", "/compliance": "Membership criteria", "/routines": "Routines", "/goals": "Pipeline", "/outreach": "Pipeline", "/handover": "Drive",
+};
+
+function pageTitle(pathname: string): string {
+  if (pathname === "/") return "Dashboard";
+  const match = (prefix: string) => pathname === prefix || pathname.startsWith(`${prefix}/`);
+  const hit = Object.keys(NAV).filter((h) => h !== "/" && match(h)).sort((a, b) => b.length - a.length)[0];
+  if (hit) return NAV[hit].label;
+  return Object.entries(TITLE_FOR).find(([prefix]) => match(prefix))?.[1] ?? "";
+}
 
 function useNavGroups(): NavGroup[] {
   const { mcs } = useMcs();
   const { role } = useProject();
   // People on an MC also get the National view in the main list.
   const primary = [...(PRIMARY[role ?? "member"] ?? PRIMARY.member), ...(mcs.length > 0 ? ["/mc"] : [])];
-  const rest = Object.keys(NAV).filter((href) => !primary.includes(href) && href !== "/mc");
+  const rest = Object.keys(NAV).filter((href) => !primary.includes(href) && !NOT_IN_MORE.includes(href));
   // No "More" for a single leftover item: that's just an extra click.
   return [
     { id: "main", label: null, items: primary.map((h) => NAV[h]) },
@@ -238,6 +236,10 @@ function SidebarBody({
     return (
       <aside className="flex flex-col h-full items-center" aria-label="Site navigation" style={{ backgroundColor: "var(--color-sidebar)", paddingTop: 6, paddingBottom: 6, gap: 2 }}>
 
+        {/* Product logo - static branding anchor */}
+        <div style={{ ...ICON_BTN, flexShrink: 0, pointerEvents: "none" }} aria-hidden="true">
+          <BrandLogo size={24} />
+        </div>
 
         {/* Expand toggle */}
         <button
@@ -327,6 +329,7 @@ function SidebarBody({
                 <Link
                   href={href}
                   onClick={onLinkClick}
+                  data-tour={`nav:${href}`}
                   aria-label={showBadge ? `${label} - ${badgeLabel}` : label}
                   style={{
                     ...ICON_BTN,
@@ -369,6 +372,7 @@ function SidebarBody({
             style={{ ...ICON_BTN, background: "none", border: "none", cursor: "pointer", color: "var(--color-secondary)" }}
             className="hover:bg-[var(--color-navy-dim)]"
             aria-label="Get help"
+            data-tour="get-help"
           >
             <LifeBuoy size={16} />
           </button>
@@ -397,7 +401,8 @@ function SidebarBody({
     <aside className="flex flex-col h-full" aria-label="Site navigation" style={{ backgroundColor: "var(--color-sidebar)" }}>
       {/* Wordmark row - collapse button appears on sidebar hover */}
       <div className="flex items-center justify-between px-4 pt-4 pb-3">
-        <span style={{ fontFamily: "var(--font-lora)", fontWeight: 700, fontSize: 18, color: "var(--color-navy)" }}>
+        <span className="flex items-center gap-2" style={{ fontFamily: "var(--font-lora)", fontWeight: 700, fontSize: 18, color: "var(--color-navy)" }}>
+          <span aria-hidden="true"><BrandLogo size={22} /></span>
           {APP_NAME}
         </span>
         <div className="flex items-center gap-1">
@@ -516,6 +521,7 @@ function SidebarBody({
               key={href}
               href={href}
               onClick={onLinkClick}
+              data-tour={`nav:${href}`}
               className="flex items-center gap-2.5 rounded-lg transition-colors"
               style={{
                 backgroundColor: active ? "var(--color-navy-dim)" : undefined,
@@ -553,6 +559,7 @@ function SidebarBody({
           className="flex items-center gap-2.5 w-full rounded-lg transition-colors hover:bg-[var(--color-navy-dim)]"
           style={{ padding: "6px 10px", border: "none", background: "transparent", cursor: "pointer", fontFamily: "var(--font-roboto)", color: "var(--color-secondary)", fontSize: 13, minHeight: 36, textAlign: "left" }}
           aria-label="Get help"
+          data-tour="get-help"
         >
           <LifeBuoy size={14} />
           <span>Get help</span>
@@ -707,9 +714,10 @@ function projectInitials(name: string): string {
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
-  const { projectId, subProjectId, subProjects, activeScope, setActiveSubProject, setActiveScope, role: lcRole, isLoading: lcLoading } = useProject();
+  const { projectId, lcs, subProjectId, subProjects, activeScope, setActiveSubProject, setActiveScope, role: lcRole, isLoading: lcLoading } = useProject();
   const { mcs: myMcs, loaded: mcsLoaded } = useMcs();
-  const tourRole: TourRole | null = lcLoading ? null : lcRole ?? (mcsLoaded && myMcs.length > 0 ? "mc" : null);
+  // The LC tours run here; the MC's runs in the national view (McShell), whose pages it opens.
+  const tourRole: TourRole | null = lcLoading ? null : lcRole ?? null;
   const [navCollapsed, setNavCollapsed] = useState(() => {
     try { return localStorage.getItem("aiesec_nav_collapsed") === "true"; } catch { return false; }
   });
@@ -722,13 +730,33 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   });
   const navWidthRef                       = useRef(210);
   const [showCreate, setShowCreate]       = useState(false);
-  const { show: showOnboarding, close: closeOnboarding } = useOnboarding(tourRole);
+  const onMc = myMcs.length > 0;
+  const tourCtx = useMemo(() => (tourRole ? { role: tourRole, onMc } : null), [tourRole, onMc]);
+  const [tourRunning, setTourRunning] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [helpKey, setHelpKey] = useState(0);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  // The tour opens the phone menu for steps that point at it.
+  useEffect(() => {
+    const onNav = (e: Event) => setMobileNavOpen(Boolean((e as CustomEvent<{ open?: boolean }>).detail?.open));
+    window.addEventListener("app:mobile-nav", onNav);
+    return () => window.removeEventListener("app:mobile-nav", onNav);
+  }, []);
   const [authed, setAuthed] = useState(false);
+
+  // Someone in no LC has nothing to see here: the national view if they're on
+  // an MC, the moderation page if they moderate the app, otherwise onboarding. (Not the "??" shell with empty LC pages.)
+  useEffect(() => {
+    if (!authed || !isSupabaseConfigured || isPreview || lcLoading || !mcsLoaded || lcs.length > 0) return;
+    try { localStorage.removeItem("aiesec_project"); } catch { /* storage blocked */ }
+    if (myMcs.length > 0) { router.replace("/mc"); return; }
+    isAppModerator().then((mod) => router.replace(mod ? "/moderation" : "/onboarding"));
+  }, [authed, lcLoading, mcsLoaded, lcs.length, myMcs.length, router]);
+
+  const navTitle = pageTitle(pathname);
+  useDocumentTitle(navTitle ? `${navTitle} · ${APP_NAME}` : APP_NAME);
   const [profile, setProfile] = useState<UserProfileRecord | null>(null);
   const [project, setProject] = useState<ProjectRecord | null>(null);
   const [notifications, setNotifications] = useState<SupabaseNotif[]>([]);
@@ -1200,17 +1228,19 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             <Menu size={20} color="var(--color-navy)" />
           </button>
 
-          {/* Mobile wordmark */}
-          <div className="md:hidden flex items-center gap-2">
-            <span style={{ fontFamily: "var(--font-lora)", fontWeight: 700, fontSize: 17, color: "var(--color-navy)" }}>
+          {/* Mobile wordmark + logo */}
+          {/* Narrow phones get just the logo: the name would run under the buttons. */}
+          <div className="md:hidden flex items-center gap-2 min-w-0">
+            <BrandLogo size={24} />
+            <span className="hidden min-[440px]:inline" style={{ fontFamily: "var(--font-lora)", fontWeight: 700, fontSize: 17, color: "var(--color-navy)", whiteSpace: "nowrap" }}>
               {APP_NAME}
             </span>
           </div>
 
           {/* Desktop: breadcrumb - "LC" or "LC / Group" */}
-          <div className="hidden md:flex items-center gap-1.5 min-w-0">
+          <div className="hidden md:flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
             {project?.name && activeScope !== "personal" && (
-              <Link href="/" style={{ fontSize: 12, color: "var(--color-secondary)", whiteSpace: "nowrap", textDecoration: "none" }}
+              <Link href="/" title={project.name} style={{ fontSize: 12, color: "var(--color-secondary)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0, textDecoration: "none" }}
                 className="transition-colors hover:text-[var(--color-body)] hover:underline">
                 {project.name}
               </Link>
@@ -1229,35 +1259,26 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             })()}
           </div>
 
-          <div className="flex items-center gap-2 ml-auto">
+          <div className="flex items-center gap-2 ml-auto shrink-0">
+            {/* The helper: "where do I…?", or a feature request when the app can't */}
+            <Helper role={lcRole ?? null} projectId={projectId} />
             {/* Global search button */}
             <Tooltip label="Search (⌘K)" placement="bottom">
               <button
                 onClick={() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true }))}
-                className="hidden sm:flex items-center gap-2 px-3 rounded-lg transition-colors hover:bg-[var(--color-navy-dim)]"
-                style={{ height: 34, fontSize: 12, color: "var(--color-secondary)", border: "1px solid var(--color-border)", backgroundColor: "var(--color-canvas)" }}
+                className="hidden sm:flex items-center gap-2 px-3 transition-colors hover:bg-[var(--color-navy-dim)]"
+                style={{ height: 34, borderRadius: 8, fontSize: 13, fontWeight: 600, color: "var(--color-navy)", border: "1px solid var(--color-border)", backgroundColor: "var(--color-surface)", cursor: "pointer" }}
                 aria-label="Open search"
+                data-tour="search"
               >
-                <Search size={13} />
+                <Search size={15} />
                 <span>Search</span>
                 <kbd style={{ fontSize: 10, fontFamily: "monospace", backgroundColor: "var(--color-strip)", borderRadius: 4, padding: "1px 5px", color: "var(--color-secondary)", marginLeft: 2 }}>⌘K</kbd>
               </button>
             </Tooltip>
 
-            {/* Institution badge - navigates to team page */}
-            {project?.institution && (
-              <Tooltip label="View LC team" placement="bottom">
-                <Link href="/team" aria-label={`View ${project.institution} team`}
-                  className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1 shrink-0 transition-opacity hover:opacity-80"
-                  style={{ backgroundColor: "var(--color-btn-primary)", color: "#fff", borderRadius: 20, fontSize: 11, fontWeight: 600, whiteSpace: "nowrap", textDecoration: "none" }}>
-                  {project.institution}
-                  <Users size={11} style={{ opacity: 0.7, flexShrink: 0 }} />
-                </Link>
-              </Tooltip>
-            )}
-
             {/* Search on phones (the wide search box is hidden there). */}
-            <button type="button" aria-label="Search"
+            <button type="button" aria-label="Search" data-tour="search"
               onClick={() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true }))}
               className="sm:hidden relative flex items-center justify-center rounded-lg transition-colors hover:bg-[var(--color-navy-dim)] w-[38px] sm:w-11"
               style={{ height: 44, background: "none", border: "none", cursor: "pointer" }}>
@@ -1266,7 +1287,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
             {/* Chat: on phones (and on the Chat page) it opens Chat; elsewhere it drops down quick messaging. */}
             <Tooltip label="Messages" placement="bottom">
-              <button type="button" aria-label={chatUnread > 0 ? `Chat, ${chatUnread} unread` : "Chat"}
+              <button type="button" aria-label={chatUnread > 0 ? `Chat, ${chatUnread} unread` : "Chat"} data-tour="chat"
                 onClick={() => {
                   if (window.innerWidth < 640 || pathname.startsWith("/chat")) router.push("/chat");
                   else window.dispatchEvent(new Event("chatdock:toggle"));
@@ -1289,6 +1310,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                   className="relative flex items-center justify-center rounded-lg transition-colors hover:bg-[var(--color-navy-dim)] w-[38px] sm:w-11"
                   style={{ height: 44 }}
                   aria-label={isDnd ? "Notifications (quiet hours active)" : `Notifications, ${unreadCount} unread`}
+                  data-tour="notifications"
                 >
                   <Bell size={18} color="var(--color-body)" />
                   <NotifDot count={isDnd ? 0 : unreadCount} />
@@ -1338,6 +1360,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                   className="flex items-center gap-1.5 rounded-lg px-1 transition-colors hover:bg-[var(--color-navy-dim)]"
                   style={{ minHeight: 44 }}
                   aria-label="Profile menu"
+                  data-tour="account"
                 >
                 <Avatar
                   user={{
@@ -1380,13 +1403,13 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     )}
     {projectId && <GlobalSearch projectId={projectId} />}
     {showCreate && <CreateProjectModal onClose={() => setShowCreate(false)} />}
-    {showOnboarding && authed && tourRole && <OnboardingModal role={tourRole} onClose={closeOnboarding} />}
+    {authed && <TourHost ctx={tourCtx} userId={profile?.id ?? null} onRunning={setTourRunning} />}
     {/* People who joined before onboarding asked for a country: ask once. */}
     {authed && isSupabaseConfigured && !isPreview && profile?.id && !profile.country_code && !pathname.startsWith("/onboarding") && (
       <CountryPrompt userId={profile.id} projectId={projectId} isPresident={lcRole === "president"}
         onSaved={(code) => setProfile((p) => (p ? { ...p, country_code: code } : p))} />
     )}
-    {authed && !showOnboarding && <WhatsNew />}
+    {authed && !tourRunning && <WhatsNew />}
     <KeyboardShortcutsModal open={showShortcuts} onClose={() => setShowShortcuts(false)} />
     {authed && <ChatDock />}
 </>

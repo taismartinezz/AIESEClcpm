@@ -32,6 +32,10 @@ export function Button({ children, variant = "primary", ...props }: React.Button
     danger:    { backgroundColor: "var(--color-surface)", color: "var(--color-error)", border: "1px solid var(--color-error)" },
     ghost:     { backgroundColor: "transparent", color: "var(--color-secondary)", border: "none" },
   }[variant];
+  // A disabled primary goes grey, so it doesn't read as a faded but live button.
+  const off = props.disabled && variant === "primary"
+    ? { backgroundColor: "var(--color-dimmed-bg)", color: "var(--color-secondary)", border: "1px solid var(--color-border)" }
+    : null;
   return (
     <button
       type="button"
@@ -40,7 +44,7 @@ export function Button({ children, variant = "primary", ...props }: React.Button
         display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6,
         height: 36, padding: "0 14px", borderRadius: 7, fontSize: 13, fontWeight: 600,
         fontFamily: "var(--font-roboto)", cursor: props.disabled ? "default" : "pointer",
-        opacity: props.disabled ? 0.6 : 1, whiteSpace: "nowrap", ...palette, ...props.style,
+        opacity: props.disabled && !off ? 0.6 : 1, whiteSpace: "nowrap", ...palette, ...off, ...props.style,
       }}
     >
       {children}
@@ -89,9 +93,9 @@ export function Modal({ title, onClose, children, footer, width = 460 }: { title
   );
 }
 
-export function Panel({ title, action, children }: { title?: string; action?: ReactNode; children: ReactNode }) {
+export function Panel({ title, action, children, tour }: { title?: string; action?: ReactNode; children: ReactNode; /** Lets the guided tour point at this panel. */ tour?: string }) {
   return (
-    <section style={{ backgroundColor: "var(--color-surface)", border: "1px solid var(--color-border)", borderRadius: 10, overflow: "hidden" }}>
+    <section data-tour={tour} style={{ backgroundColor: "var(--color-surface)", border: "1px solid var(--color-border)", borderRadius: 10, overflow: "hidden" }}>
       {(title || action) && (
         <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 14px", borderBottom: "1px solid var(--color-border)" }}>
           {title && <h2 style={{ flex: 1, fontSize: 12, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.06em", color: "var(--color-secondary)", margin: 0 }}>{title}</h2>}
@@ -113,18 +117,19 @@ export function Stat({ label, value, note }: { label: string; value: string; not
   );
 }
 
+/** In-page tabs: underlined, like the section tabs (SectionTabs) and Settings. */
 export function Tabs<T extends string>({ value, onChange, tabs }: { value: T; onChange: (v: T) => void; tabs: { id: T; label: string }[] }) {
   return (
-    <div role="tablist" style={{ display: "flex", gap: 4, marginTop: 8, overflowX: "auto" }}>
+    <div role="tablist" data-tour="page-tabs" style={{ display: "flex", gap: 4, marginTop: 8, overflowX: "auto", borderBottom: "1px solid var(--color-border)" }}>
       {tabs.map((t) => {
         const active = t.id === value;
         return (
           <button
-            key={t.id} type="button" role="tab" aria-selected={active} onClick={() => onChange(t.id)}
+            key={t.id} type="button" role="tab" aria-selected={active} data-tab={t.id} onClick={() => onChange(t.id)}
             style={{
-              height: 32, padding: "0 12px", borderRadius: 7, fontSize: 13, fontWeight: active ? 700 : 500,
-              border: "none", cursor: "pointer", whiteSpace: "nowrap",
-              backgroundColor: active ? "var(--color-navy-dim)" : "transparent",
+              padding: "8px 12px", fontSize: 13, fontWeight: active ? 700 : 500, fontFamily: "inherit",
+              border: "none", borderBottom: `2px solid ${active ? "var(--color-navy)" : "transparent"}`, marginBottom: -1,
+              background: "none", cursor: "pointer", whiteSpace: "nowrap",
               color: active ? "var(--color-navy)" : "var(--color-secondary)",
             }}
           >

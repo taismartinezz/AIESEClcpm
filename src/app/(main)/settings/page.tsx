@@ -14,7 +14,7 @@ import { WorkingHoursEditor } from "@/components/ui/WorkingHoursEditor";
 import SupportResourcesSettings from "@/components/support/SupportResourcesSettings";
 import CountryCombobox from "@/components/ui/CountryCombobox";
 import { useProject } from "@/context/ProjectContext";
-import { ROLE_DESCRIPTIONS, ROLE_LABELS, toUserRole } from "@/lib/permissions";
+import { ROLE_DESCRIPTIONS, ROLE_LABELS, roleName, toUserRole } from "@/lib/permissions";
 import DepartmentsManager from "@/components/lc/DepartmentsManager";
 import McLinkSettings from "@/components/lc/McLinkSettings";
 import GoogleCalendarSettings from "@/components/scheduling/GoogleCalendarSettings";
@@ -146,6 +146,7 @@ export default function SettingsPage() {
   const [projectName, setProjectName] = useState("");
   const [projectInstitution, setProjectInstitution] = useState("");
   const [lcCurrency, setLcCurrency] = useState("EUR");
+  const [lcCountry, setLcCountry] = useState("");
   const [senderName, setSenderName] = useState("");
   const [termStart, setTermStart] = useState("");
   const [savingLabSettings, setSavingLabSettings] = useState(false);
@@ -185,6 +186,7 @@ export default function SettingsPage() {
             setProjectInstitution((proj.institution as string) ?? "");
             setSenderName((proj.email_sender_name as string | null) ?? "");
             setLcCurrency((proj.currency as string) ?? "EUR");
+            setLcCountry((proj.country_code as string | null) ?? "");
             setTermStart((proj.term_start_date as string) ?? "");
           }
 
@@ -295,6 +297,7 @@ export default function SettingsPage() {
         name: projectName,
         institution: projectInstitution,
         currency: lcCurrency.trim().toUpperCase(),
+        country_code: lcCountry || null,
         term_start_date: termStart || null,
         email_sender_name: senderName.trim() || null,
       }).eq("id", project.id);
@@ -305,7 +308,7 @@ export default function SettingsPage() {
     } finally {
       setSavingLabSettings(false);
     }
-  }, [project, projectName, projectInstitution, lcCurrency, senderName, termStart]);
+  }, [project, projectName, projectInstitution, lcCurrency, lcCountry, senderName, termStart]);
 
   const handleSendEmailInvites = useCallback(async () => {
     if (!project?.id) return;
@@ -451,7 +454,7 @@ export default function SettingsPage() {
       </h1>
       <div role="tablist" aria-label="Settings" style={{ display: "flex", flexWrap: "wrap", gap: 4, borderBottom: "1px solid var(--color-border)", marginBottom: 20 }}>
         {settingsTabs.map((t) => (
-          <button key={t.id} type="button" role="tab" aria-selected={tab === t.id}
+          <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} data-tab={t.id}
             onClick={() => { setTab(t.id); try { history.replaceState(null, "", t.id === "profile" ? location.pathname : `#${t.id}`); } catch { /* ignore */ } }}
             style={{ padding: "8px 12px", fontSize: 13, fontWeight: tab === t.id ? 700 : 500, whiteSpace: "nowrap", background: "none", border: "none", cursor: "pointer",
               color: tab === t.id ? "var(--color-navy)" : "var(--color-secondary)", borderBottom: `2px solid ${tab === t.id ? "var(--color-navy)" : "transparent"}`, marginBottom: -1, fontFamily: "inherit" }}>
@@ -540,7 +543,7 @@ export default function SettingsPage() {
       {/* LC & invites: president only, hidden in Personal workspace */}
       {tab === "invites" && isPresident && activeScope !== "personal" && (
         <section id="invite" style={sectionStyle} aria-labelledby="settings-invite-heading">
-          <div style={sectionHeaderStyle}>
+          <div data-tour="settings-invites" style={sectionHeaderStyle}>
             <Building2 size={16} color="var(--color-secondary)" />
             <h2 id="settings-invite-heading" style={{ fontFamily: "var(--font-lora)", fontWeight: 500, fontSize: 15, color: "var(--color-body)", margin: 0 }}>
               LC members &amp; invites
@@ -589,7 +592,7 @@ export default function SettingsPage() {
                       ) : (
                         <>
                           <span style={{ flex: 1, fontSize: 13, color: "var(--color-body)" }}>
-                            {role.name}
+                            {roleName(role.name)}
                             <span style={{ marginLeft: 8, fontSize: 11, color: "var(--color-secondary)" }}>
                               ({ROLE_LABELS[role.permissionLevel]} access)
                             </span>
@@ -706,7 +709,7 @@ export default function SettingsPage() {
                       aria-label="Role for email invites"
                     >
                       {labRoles.map((r) => (
-                        <option key={r.id} value={r.id}>{r.name}</option>
+                        <option key={r.id} value={r.id}>{roleName(r.name)}</option>
                       ))}
                     </select>
                     <ChevronDown size={13} color="var(--color-secondary)" style={{ position: "absolute", right: 8, top: "50%", transform: "translateY(-50%)", pointerEvents: "none" }} />
@@ -831,7 +834,7 @@ export default function SettingsPage() {
                             style={{ height: 38, border: "1px solid var(--color-border)", borderRadius: 8, padding: "0 28px 0 12px", fontSize: 13, fontFamily: "var(--font-roboto)", backgroundColor: "var(--color-canvas)", color: "var(--color-body)", outline: "none", cursor: "pointer", appearance: "none" }}
                             aria-label="Role for new generic invite">
                             {labRoles.map((r) => (
-                              <option key={r.id} value={r.id}>{r.name}</option>
+                              <option key={r.id} value={r.id}>{roleName(r.name)}</option>
                             ))}
                           </select>
                           <ChevronDown size={13} color="var(--color-secondary)" style={{ position: "absolute", right: 8, top: "50%", transform: "translateY(-50%)", pointerEvents: "none" }} />
@@ -854,7 +857,7 @@ export default function SettingsPage() {
       {/* Departments : president only */}
       {tab === "lc" && isPresident && activeScope !== "personal" && (
         <section id="departments" style={sectionStyle} aria-labelledby="settings-departments-heading">
-          <div style={sectionHeaderStyle}>
+          <div data-tour="settings-departments" style={sectionHeaderStyle}>
             <Building2 size={16} color="var(--color-secondary)" />
             <h2 id="settings-departments-heading" style={{ fontFamily: "var(--font-lora)", fontWeight: 500, fontSize: 15, color: "var(--color-body)", margin: 0 }}>
               Departments
@@ -869,7 +872,7 @@ export default function SettingsPage() {
       {/* National (MC): president only */}
       {tab === "lc" && isPresident && activeScope !== "personal" && (
         <section id="national" style={sectionStyle} aria-labelledby="settings-national-heading">
-          <div style={sectionHeaderStyle}>
+          <div data-tour="settings-national" style={sectionHeaderStyle}>
             <Globe2 size={16} color="var(--color-secondary)" />
             <h2 id="settings-national-heading" style={{ fontFamily: "var(--font-lora)", fontWeight: 500, fontSize: 15, color: "var(--color-body)", margin: 0 }}>
               National (MC)
@@ -884,7 +887,7 @@ export default function SettingsPage() {
       {/* Wellbeing : president only */}
       {tab === "wellbeing" && isPresident && activeScope !== "personal" && activeLcId && (
         <section style={sectionStyle} aria-labelledby="settings-wellbeing-heading">
-          <div style={sectionHeaderStyle}>
+          <div data-tour="settings-wellbeing" style={sectionHeaderStyle}>
             <HeartPulse size={16} color="var(--color-secondary)" />
             <h2 id="settings-wellbeing-heading" style={{ fontFamily: "var(--font-lora)", fontWeight: 500, fontSize: 15, color: "var(--color-body)", margin: 0 }}>
               Wellbeing &amp; privacy
@@ -926,6 +929,11 @@ export default function SettingsPage() {
               <input value={projectInstitution} onChange={e => setProjectInstitution(e.target.value)}
                 placeholder="e.g. University of Lisbon"
                 style={{ ...readonlyInputStyle, cursor: "text", backgroundColor: "var(--color-surface)" }} />
+            </div>
+            <div style={{ maxWidth: 360 }}>
+              <label style={labelStyle} htmlFor="lc-country">LC country</label>
+              <CountryCombobox id="lc-country" value={lcCountry} onChange={setLcCountry} />
+              <p style={{ fontSize: 11, color: "var(--color-secondary)", margin: "4px 0 0" }}>Your MC finds your LC by its country. While the currency is still the default, it follows the country.</p>
             </div>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 16 }}>
               <div>
@@ -1025,7 +1033,7 @@ export default function SettingsPage() {
       {/* Notifications section */}
       {tab === "notifications" && (
       <section id="notifications" style={sectionStyle} aria-labelledby="settings-notif-heading">
-        <div style={sectionHeaderStyle}>
+        <div data-tour="settings-notifications" style={sectionHeaderStyle}>
           <Bell size={16} color="var(--color-secondary)" />
           <h2 id="settings-notif-heading" style={{ fontFamily: "var(--font-lora)", fontWeight: 500, fontSize: 15, color: "var(--color-body)", margin: 0 }}>
             Notifications

@@ -83,8 +83,8 @@ export const HELP_TOPICS: HelpTopic[] = [
   {
     id: "national", title: "The national view (MC)", forRoles: ["mc", "president"], video: "",
     steps: [
-      "MCP: go to National, create the MC and share the LC code with LC presidents.",
-      "LCP: Settings → National (MC) → paste the LC code.",
+      "Sign in with EXPA: the MC is set up from EXPA the first time someone on it signs in, and everyone gets their EXPA role (MCP, VP Finance or MC member).",
+      "No codes: every LC in the MC's country joins it automatically.",
       "The MC sees counts per LC and product only, never names or wellbeing data.",
     ],
   },
@@ -94,6 +94,32 @@ export interface Release { id: string; date: string; title: string; items: strin
 
 /** Newest first. Bump the first id to show "What's new" again. */
 export const RELEASES: Release[] = [
+  {
+    id: "2026-11-mc-budget", date: "2026-11-19", title: "The MC budget",
+    items: [
+      "National → Finance is now the MC's own budget, for the MCP and the VP Finance: budget v actuals per account line and month, July to June, next to last year's budget.",
+      "Paste the lines from your budget sheet. Sub-lines like 6251-01 add up into 6251.",
+      "Record each payment on its line with the amount spent, tags like FallCo 2026, and a comment. Select a tag to see only what was spent under it.",
+    ],
+  },
+  {
+    id: "2026-11-tour-chapters", date: "2026-11-10", title: "A shorter tour, in chapters",
+    items: [
+      "The tour is now about eight steps. At the end you pick what to learn next: Getting around, Setting up your LC, Exchanges, People & events, Running the LC, or Wellbeing & privacy.",
+      "Help lists the same chapters, with a ✓ for each one you've finished.",
+      "The ? next to a page's title shows you just that page.",
+      "→ or Enter for the next step, ← to go back, Esc to stop. On a phone the tour sits at the bottom of the screen.",
+    ],
+  },
+  {
+    id: "2026-11-tour-helper", date: "2026-11-08", title: "A full tour, and a helper that finds things",
+    items: [
+      "The tour now opens each page you use and points at what's on it, for members, VPs, presidents and the MC. Replay it from Help any time.",
+      "Ask (top right): say what you're looking for in your own words. It tells you how long it'll take, then takes you there, or says the app doesn't do it yet and reports it to the moderators.",
+      "Follow what you've asked for under Help → Your requests.",
+      "National: a Finance tab for the MCP and VP Finance, with every LC's account at a glance, and optional university money per LC.",
+    ],
+  },
   {
     id: "2026-10-simpler", date: "2026-10-21", title: "A simpler menu",
     items: [

@@ -66,6 +66,31 @@ test('a task saves with the description left empty', async ({ page }) => {
     .toContain('"description":""')
 })
 
+test('editing a task saves the change and leaves unchanged assignees alone', async ({ page }) => {
+  await setupAuthMocks(page, 'president', { tables: { tasks: [task('t1', 'Old title')] } })
+  await recordWrites(page)
+  await page.goto('/tasks')
+  await page.getByRole('button', { name: 'Task options', exact: true }).first().click({ timeout: 10000 })
+  await page.getByRole('button', { name: 'Edit task' }).click()
+  const form = page.getByRole('dialog', { name: 'Edit task' })
+  await form.getByPlaceholder('Task title').fill('New title')
+  await form.getByRole('button', { name: 'Save changes' }).click()
+  await expect.poll(async () => (await writes(page)).find((w) => w.method === 'PATCH' && w.url.includes('/rest/v1/tasks'))?.body ?? '')
+    .toContain('"title":"New title"')
+  await expect(form).toHaveCount(0)
+  expect((await writes(page)).filter((w) => w.url.includes('task_assignees'))).toHaveLength(0)
+})
+
+test('clearing a due date in the task panel saves it', async ({ page }) => {
+  await setupAuthMocks(page, 'president', { tables: { tasks: [{ ...task('t1', 'Dated'), due_date: '2026-12-01' }] } })
+  await recordWrites(page)
+  await page.goto('/tasks')
+  await page.getByText('Dated').first().click({ timeout: 10000 })
+  await page.getByRole('button', { name: 'Clear due date' }).click()
+  await expect.poll(async () => (await writes(page)).find((w) => w.method === 'PATCH' && w.url.includes('/rest/v1/tasks'))?.body ?? '')
+    .toContain('"due_date":null')
+})
+
 test('task filters: All, Mine (private or assigned to you) and Whole LC', async ({ page }) => {
   await page.setViewportSize({ width: 1500, height: 900 })   // the Filters panel starts folded on narrower screens
   await setupAuthMocks(page, 'president', { tables: { tasks: [task('t1', 'LC task'), task('t2', 'My errand', 'personal')] } })
@@ -139,12 +164,28 @@ test('a member sees a short sidebar, with the rest under More', async ({ page })
   await setupAuthMocks(page, 'member')
   await page.goto('/')
   const nav = page.getByRole('navigation', { name: 'Main navigation' })
-  for (const label of ['Dashboard', 'Tasks', 'Reminders', 'Chat', 'Calendar', 'People', 'Drive', 'Check-in']) await expect(nav.getByRole('link', { name: label, exact: true })).toBeVisible({ timeout: 10000 })
+  for (const label of ['Dashboard', 'Tasks', 'Chat', 'Reminders', 'Calendar', 'People', 'Drive', 'Check-in']) await expect(nav.getByRole('link', { name: label, exact: true })).toBeVisible({ timeout: 10000 })
   await expect(nav.getByRole('link', { name: 'Finance' })).toHaveCount(0)
   await nav.getByRole('button', { name: 'More' }).click()
   await expect(nav.getByRole('link', { name: 'Finance' })).toBeVisible()
   await expect(nav.getByRole('link', { name: 'Check-in' })).toBeVisible()
   expect(JSON.parse(await page.evaluate(() => localStorage.getItem('aiesec_nav_sections') ?? '[]'))).toContain('more')
+  // Chat stays directly available even when More is expanded.
+  await expect(nav.getByRole('link', { name: 'Chat', exact: true })).toBeVisible()
+})
+
+test('the top bar: a long LC name stops before the buttons, and no second LC badge', async ({ page }) => {
+  const name = 'AIESEC in Northwestern University of Very Long Names'
+  await setupAuthMocks(page, 'member', { tables: { projects: [{ id: 'project-abc', name, institution: 'Northwestern University', active_prompt_ids: [] }] } })
+  await page.setViewportSize({ width: 900, height: 700 })
+  await page.goto('/')
+  const bar = page.getByRole('banner')
+  const crumb = bar.getByRole('link', { name })
+  await expect(crumb).toBeVisible({ timeout: 10000 })
+  const crumbBox = await crumb.boundingBox()
+  const askBox = await bar.getByRole('button', { name: 'Ask' }).boundingBox()
+  expect(crumbBox!.x + crumbBox!.width).toBeLessThanOrEqual(askBox!.x)
+  await expect(bar.getByText('Northwestern University', { exact: true })).toHaveCount(0)
 })
 
 test('merged sections: one menu item, tabs inside, and the item stays lit on every tab', async ({ page }) => {
@@ -212,11 +253,15 @@ test('a stuck exchange offers one-click actions that reach a person', async ({ p
   await expect(page.getByRole('status').filter({ hasText: /Nudged/ }).first()).toBeVisible()
 })
 
-test('a brand-new LC shows one next step instead of empty pulse and wins cards', async ({ page }) => {
+test('a brand-new LC asks to invite the VPs once: in the checklist, or in the next step card once that is hidden', async ({ page }) => {
   await setupAuthMocks(page, 'president')
   await page.goto('/')
+  await expect(page.getByRole('region', { name: 'Getting started' })).toContainText('Invite your VPs', { timeout: 10000 })
+  await expect(page.getByRole('region', { name: 'Next step' })).toHaveCount(0)
+  await expect(page.getByText(/Invite your VPs/)).toHaveCount(1)
+  await page.getByRole('button', { name: 'Hide getting started' }).click()
   const next = page.getByRole('region', { name: 'Next step' })
-  await expect(next).toContainText('Invite your VPs', { timeout: 10000 })
+  await expect(next).toContainText('Invite your VPs')
   await expect(next.getByRole('link', { name: 'Invite people' })).toHaveAttribute('href', '/settings#invite')
 })
 
@@ -360,13 +405,28 @@ test.describe('country', () => {
     await expect(box).toHaveValue(/Portugal/)
     await next.click()
     // The LC step suggests LCs already in Portugal; picking one points to joining instead.
-    await expect(page.getByRole('group', { name: 'LCs already on Torch' })).toContainText('AIESEC in Lisbon')
+    await expect(page.getByRole('group', { name: 'LCs already on LC Manager' })).toContainText('AIESEC in Lisbon')
     await page.getByRole('button', { name: 'AIESEC in Lisbon' }).click()
-    await expect(page.getByRole('status')).toContainText('already on Torch')
+    await expect(page.getByRole('status')).toContainText('already on LC Manager')
     await expect(page.getByRole('button', { name: 'Continue' })).toBeDisabled()
+    // The same LC typed differently is still recognised.
+    await page.getByPlaceholder('e.g. AIESEC in Lisbon').fill('aiesec Lisbón')
+    await expect(page.getByRole('status')).toContainText('AIESEC in Lisbon is already on')
     await page.getByPlaceholder('e.g. AIESEC in Lisbon').fill('AIESEC in Coimbra')   // a new one is fine
     await page.getByPlaceholder('Full name').fill('Tais Martinez')
     await expect(page.getByRole('button', { name: 'Continue' })).toBeEnabled()
+  })
+
+  test('signing up with EXPA fills in the country, the LC name and the LCP role', async ({ page }) => {
+    await setupAuthMocks(page, 'president', { profile: { country_code: null }, rpc: { expa_profile: {
+      fullName: 'Ana Lima', firstName: 'Ana', photoUrl: null, lcId: '1001', lcName: 'Santo Domingo', mcName: 'Dominican Republic',
+      positions: [{ role: 'LCP', fn: 'Presidency' }],
+    } } })
+    await page.goto('/onboarding')
+    await expect(page.getByText(/filled in what we could from your EXPA profile \(AIESEC in Santo Domingo\)/)).toBeVisible({ timeout: 10000 })
+    await page.getByRole('button', { name: 'Continue' }).click()          // "Create a Local Committee" is already picked
+    await expect(page.getByRole('heading', { name: 'Where is your LC?' })).toHaveCount(0)   // country known from EXPA
+    await expect(page.getByPlaceholder('e.g. AIESEC in Lisbon')).toHaveValue('AIESEC in Santo Domingo')
   })
 
   test('someone without a country is asked once, and it saves to their profile', async ({ page }) => {

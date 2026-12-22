@@ -1,6 +1,7 @@
 "use client";
 
 import { Fragment, type ReactNode, useState, useRef, useCallback, useEffect, useSyncExternalStore } from "react";
+import Tooltip from "@/components/ui/Tooltip";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import type { SubProject } from "@/types";
 
@@ -53,12 +54,13 @@ function useNarrowScreen(): boolean {
   );
 }
 
-function NavRow({ color, label, count, selected, onClick }: {
-  color: string; label: string; count?: number; selected: boolean; onClick: () => void;
+function NavRow({ id, color, label, count, selected, onClick }: {
+  id?: string; color: string; label: string; count?: number; selected: boolean; onClick: () => void;
 }) {
   return (
     <button
       onClick={onClick}
+      data-tour={id ? `scope:${id}` : undefined}
       style={{
         width: "100%", display: "flex", alignItems: "center", gap: 8,
         padding: "6px 10px 6px 11px", borderRadius: 7,
@@ -85,10 +87,11 @@ function NavRow({ color, label, count, selected, onClick }: {
 function IconRailBtn({ isActive, color, icon, label, onClick }: {
   isActive: boolean; color: string; icon: ReactNode; label: string; onClick: () => void;
 }) {
+  // Folded, the rail is icons only: the name shows on hover and focus.
   return (
+    <Tooltip label={label} placement="right">
     <button
       onClick={onClick}
-      title={label}
       aria-label={label}
       className="flex items-center justify-center rounded-lg"
       style={{
@@ -103,6 +106,7 @@ function IconRailBtn({ isActive, color, icon, label, onClick }: {
     >
       {icon}
     </button>
+    </Tooltip>
   );
 }
 
@@ -267,7 +271,7 @@ export default function ScopeSidebar({
         <div style={{ padding: "4px 8px 20px", overflowY: "auto", flex: 1 }}>
           {sections.map((s, i) => (
             <Fragment key={s.id}>
-              <NavRow color={s.color} label={s.label} count={s.count} selected={s.isActive} onClick={s.onClick} />
+              <NavRow id={s.id} color={s.color} label={s.label} count={s.count} selected={s.isActive} onClick={s.onClick} />
               {i === 0 && sections.length > 1 && <div style={{ height: 1, backgroundColor: "var(--color-border)", margin: "5px 2px" }} />}
             </Fragment>
           ))}
