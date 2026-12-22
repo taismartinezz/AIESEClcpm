@@ -8,6 +8,8 @@ import Avatar from "@/components/ui/Avatar";
 import { Card, CardHeader } from "./DashboardCard";
 import { SkeletonLine } from "./TeamActivityWidget";
 import { supabase, isSupabaseConfigured } from "@/lib/supabase";
+import { showToast } from "@/components/ui/Toast";
+import { writeFailure } from "@/lib/db-write";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -95,31 +97,33 @@ export function NeedsAttentionWidget({
     e.preventDefault();
     e.stopPropagation();
     setDismissed((prev) => new Set(prev).add(item.id));
-    onComplete?.(item.id, item.kind);
     if (isSupabaseConfigured) {
-      if (item.kind === "reminder") {
-        await supabase.from("reminders").update({ completed: true }).eq("id", item.id);
-      } else {
-        await supabase.from("tasks").update({ status: "done" }).eq("id", item.id);
-      }
+      const failed = writeFailure(item.kind === "reminder"
+        ? await supabase.from("reminders").update({ completed: true }).eq("id", item.id).select("id")
+        : await supabase.from("tasks").update({ status: "done" }).eq("id", item.id).select("id"));
+      if (failed) { undismiss(item.id); showToast(`Couldn't mark it done: ${failed}`, "error"); return; }
     }
+    onComplete?.(item.id, item.kind);
+  }
+
+  function undismiss(id: string) {
+    setDismissed((prev) => { const next = new Set(prev); next.delete(id); return next; });
   }
 
   async function handleSnooze(item: OpenItem, e: React.MouseEvent) {
     e.preventDefault();
     e.stopPropagation();
     setDismissed((prev) => new Set(prev).add(item.id));
-    onSnooze?.(item.id, item.kind);
     // Snooze: push due date 3 days forward
     const newDate = new Date();
     newDate.setDate(newDate.getDate() + 3);
     if (isSupabaseConfigured) {
-      if (item.kind === "reminder") {
-        await supabase.from("reminders").update({ due_at: newDate.toISOString() }).eq("id", item.id);
-      } else {
-        await supabase.from("tasks").update({ due_date: newDate.toISOString().split("T")[0] }).eq("id", item.id);
-      }
+      const failed = writeFailure(item.kind === "reminder"
+        ? await supabase.from("reminders").update({ due_at: newDate.toISOString() }).eq("id", item.id).select("id")
+        : await supabase.from("tasks").update({ due_date: newDate.toISOString().split("T")[0] }).eq("id", item.id).select("id"));
+      if (failed) { undismiss(item.id); showToast(`Couldn't snooze it: ${failed}`, "error"); return; }
     }
+    onSnooze?.(item.id, item.kind);
   }
 
   if (loading) {

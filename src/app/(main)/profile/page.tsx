@@ -318,7 +318,8 @@ export default function ProfilePage() {
     const bustedUrl = publicUrl + "?t=" + Date.now();
     setPhoto(bustedUrl);
 
-    await supabase.from("user_profiles").update({ avatar_url: bustedUrl }).eq("id", user.id);
+    const { error } = await supabase.from("user_profiles").update({ avatar_url: bustedUrl }).eq("id", user.id);
+    if (error) { showToast(`Photo uploaded, but your profile wasn't updated: ${error.message}`, "error"); return; }
     showToast("Profile photo updated.", "success");
   }, []);
 
@@ -327,7 +328,8 @@ export default function ProfilePage() {
     const { data: { session } } = await supabase.auth.getSession();
     const user = session?.user ?? null;
     if (user) {
-      await supabase.from("user_profiles").update({ avatar_url: null }).eq("id", user.id);
+      const { error } = await supabase.from("user_profiles").update({ avatar_url: null }).eq("id", user.id);
+      if (error) showToast(`Couldn't remove your photo: ${error.message}`, "error");
     }
   }, []);
 

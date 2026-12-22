@@ -8,6 +8,8 @@ import { useRouter } from "next/navigation";
 import { Copy, Check, RefreshCw, User, Lock, Bell, Building2, Clock, Monitor, Moon, Sun, Keyboard, BellOff, Plus, Pencil, Trash2, X, ChevronDown, Compass, Globe2, HeartPulse } from "lucide-react";
 import { supabase, isSupabaseConfigured } from "@/lib/supabase";
 import { showToast } from "@/components/ui/Toast";
+import { askConfirm } from "@/components/ui/confirm";
+import { writeFailure } from "@/lib/db-write";
 import { useTheme } from "@/context/ThemeContext";
 import type { LabRole } from "@/types";
 import { WorkingHoursEditor } from "@/components/ui/WorkingHoursEditor";
@@ -374,7 +376,8 @@ export default function SettingsPage() {
   }, []);
 
   const handleRevokeInvite = useCallback(async (id: string) => {
-    await supabase.from("invite_codes").delete().eq("id", id);
+    const failed = writeFailure(await supabase.from("invite_codes").delete().eq("id", id).select("id"));
+    if (failed) { showToast(`Couldn't revoke the invite, so it still works: ${failed}`, "error"); return; }
     setInviteCodes((prev) => prev.filter((ic) => ic.id !== id));
     showToast("Invite revoked.");
   }, []);
@@ -566,7 +569,8 @@ export default function SettingsPage() {
                             onChange={(e) => setRenameValue(e.target.value)}
                             onKeyDown={async (e) => {
                               if (e.key === "Enter" && renameValue.trim()) {
-                                await supabase.from("lab_roles").update({ name: renameValue.trim() }).eq("id", role.id);
+                                const failed = writeFailure(await supabase.from("lab_roles").update({ name: renameValue.trim() }).eq("id", role.id).select("id"));
+                                if (failed) { showToast(`Couldn't rename the role: ${failed}`, "error"); return; }
                                 setLabRoles((prev) => prev.map((r) => r.id === role.id ? { ...r, name: renameValue.trim() } : r));
                                 setRenamingRoleId(null);
                               } else if (e.key === "Escape") {
@@ -578,7 +582,8 @@ export default function SettingsPage() {
                           <button
                             onClick={async () => {
                               if (!renameValue.trim()) return;
-                              await supabase.from("lab_roles").update({ name: renameValue.trim() }).eq("id", role.id);
+                              const failed = writeFailure(await supabase.from("lab_roles").update({ name: renameValue.trim() }).eq("id", role.id).select("id"));
+                              if (failed) { showToast(`Couldn't rename the role: ${failed}`, "error"); return; }
                               setLabRoles((prev) => prev.map((r) => r.id === role.id ? { ...r, name: renameValue.trim() } : r));
                               setRenamingRoleId(null);
                             }}
@@ -606,7 +611,9 @@ export default function SettingsPage() {
                               ><Pencil size={12} color="var(--color-secondary)" /></button>
                               <button
                                 onClick={async () => {
-                                  await supabase.from("lab_roles").delete().eq("id", role.id);
+                                  if (!await askConfirm(`Delete the role "${roleName(role.name)}"? Anyone who has it loses it.`, { confirmLabel: "Delete" })) return;
+                                  const failed = writeFailure(await supabase.from("lab_roles").delete().eq("id", role.id).select("id"));
+                                  if (failed) { showToast(`Couldn't delete the role: ${failed}`, "error"); return; }
                                   setLabRoles((prev) => prev.filter((r) => r.id !== role.id));
                                   if (newInviteRoleId === role.id) setNewInviteRoleId("");
                                 }}

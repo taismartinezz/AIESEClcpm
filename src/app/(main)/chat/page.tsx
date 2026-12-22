@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef } from "react";
 import { supabase, isSupabaseConfigured } from "@/lib/supabase";
+import { showToast } from "@/components/ui/Toast";
 import { useProject } from "@/context/ProjectContext";
 import { useUndoToast } from "@/context/UndoToastContext";
 import Avatar from "@/components/ui/Avatar";
@@ -486,12 +487,17 @@ function ChatWorkspace() {
   // F4: Pin handler
   function handlePin(id: string, pin: boolean) {
     setMessages(p => p.map(m => m.id === id ? { ...m, isPinned: pin } : m));
-    if (isSupabaseConfigured) supabase.from("chat_messages").update({ is_pinned: pin }).eq("id", id).then(({ error }) => { if (error) console.error("[Chat] pin:", error); });
+    if (isSupabaseConfigured) supabase.from("chat_messages").update({ is_pinned: pin }).eq("id", id).then(({ error }) => {
+      if (!error) return;
+      setMessages(p => p.map(m => m.id === id ? { ...m, isPinned: !pin } : m));
+      showToast(`Couldn't ${pin ? "pin" : "unpin"} the message: ${error.message}`, "error");
+    });
   }
 
   async function handleReact(msgId: string, emoji: string) {
     const msg = messages.find(m => m.id === msgId);
     const alreadyReacted = msg?.reactions.find(r => r.emoji === emoji)?.hasReacted;
+    const before = msg?.reactions ?? [];
 
     // Optimistic update - applies immediately regardless of Supabase status
     setMessages(p => p.map(m => {
@@ -505,10 +511,12 @@ function ChatWorkspace() {
     }));
 
     if (!isSupabaseConfigured) return;
-    if (alreadyReacted) {
-      await supabase.from("message_reactions").delete().eq("message_id", msgId).eq("user_id", currentUserId).eq("emoji", emoji);
-    } else {
-      await supabase.from("message_reactions").upsert({ message_id: msgId, user_id: currentUserId, emoji });
+    const { error } = alreadyReacted
+      ? await supabase.from("message_reactions").delete().eq("message_id", msgId).eq("user_id", currentUserId).eq("emoji", emoji)
+      : await supabase.from("message_reactions").upsert({ message_id: msgId, user_id: currentUserId, emoji });
+    if (error) {
+      setMessages(p => p.map(m => m.id === msgId ? { ...m, reactions: before } : m));
+      showToast(`Couldn't save your reaction: ${error.message}`, "error");
     }
   }
 

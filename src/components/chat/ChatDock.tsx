@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import { X, ChevronDown, Hash, Send } from "lucide-react";
 import Avatar from "@/components/ui/Avatar";
 import { supabase, isSupabaseConfigured } from "@/lib/supabase";
+import { showToast } from "@/components/ui/Toast";
 import { useProject } from "@/context/ProjectContext";
 import { computeInitials } from "@/lib/utils";
 import { resolveChannelKey } from "@/app/(main)/chat/_components/chatUtils";
@@ -313,7 +314,13 @@ export default function ChatDock() {
       return;
     }
 
-    await supabase.from("chat_messages").insert({ id, channel: key, sender_id: currentUserId, content: text, created_at: createdAt, thread_parent_id: null, mentioned_user_ids: capturedMentionIds });
+    const { error } = await supabase.from("chat_messages").insert({ id, channel: key, sender_id: currentUserId, content: text, created_at: createdAt, thread_parent_id: null, mentioned_user_ids: capturedMentionIds });
+    if (error) {
+      // Keep the draft so nothing typed is lost.
+      showToast(`Message not sent: ${error.message}`, "error");
+      setSending(false);
+      return;
+    }
     setMessages(p => [...p, { id, channel: key, senderId: currentUserId, senderName: currentUserName, content: text, createdAt, threadParentId: null, deletedAt: null, threadCount: 0, reactions: [], mentionedUserIds: capturedMentionIds, isPinned: false, attachments: [] }]);
     setDraft("");
     setCapturedMentionIds([]);
