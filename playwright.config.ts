@@ -20,6 +20,7 @@ export default defineConfig({
       NEXT_PUBLIC_SUPABASE_URL: 'https://e2e-test.supabase.co',
       NEXT_PUBLIC_SUPABASE_ANON_KEY: 'e2e-public-test-key',
       NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: '',
+      E2E_HIDE_DEV_BADGE: '1',
     },
     url: 'http://localhost:3000',
     reuseExistingServer: false,
