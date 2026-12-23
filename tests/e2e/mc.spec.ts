@@ -66,6 +66,7 @@ test.describe('National (MC)', () => {
       tables: { team_members: [], mcs: [MC], mc_members: [{ mc_id: 'mc-1', role: 'mcp' }] },
       rpc: { mc_dashboard: [], mc_linked_lcs: [{ id: 'lc-1', name: 'AIESEC in Lisbon' }], lcs_in_country: [{ id: 'lc-1', name: 'AIESEC in Lisbon' }, { id: 'lc-2', name: 'AIESEC in Porto' }] },
     })
+    await intercept(page)
     await page.goto('/mc')
     await expect(page.getByText(/Every LC in Portugal joins automatically/)).toBeVisible({ timeout: 10000 })
     await expect(page.getByText(/Your national team joins by signing in with EXPA/)).toBeVisible()
@@ -74,6 +75,9 @@ test.describe('National (MC)', () => {
     await expect(page.getByRole('button', { name: 'Copy code' })).toHaveCount(0)
     await expect(page.getByText('Linked (1)')).toBeVisible()
     await expect(page.getByText('AIESEC in Porto')).toBeVisible()
+    // The MCP adds an LC that isn't linked (one not on EXPA, or one they removed).
+    await page.getByRole('button', { name: /Add AIESEC in Porto/ }).click()
+    await expect.poll(async () => (await writes(page)).find((w) => w.url.includes('/rpc/add_lc_to_mc'))?.body ?? '').toContain('"p_project_id":"lc-2"')
   })
 
   test('onboarding offers the MC as a third card, which leads to the national view', async ({ page }) => {
@@ -388,6 +392,26 @@ test.describe('National goals and pace', () => {
     await expect.poll(async () => (await writes(page)).find((w) => w.method === 'POST' && w.url.includes('/rest/v1/mc_budget_payments'))?.body ?? '').toContain('"amount":420.5')
     const body = JSON.parse((await writes(page)).find((w) => w.method === 'POST' && w.url.includes('/rest/v1/mc_budget_payments'))!.body)
     expect(body).toMatchObject({ line_id: 'l-hotel', mc_id: 'mc-1', paid_on: '2026-10-01', description: 'Bus to the venue', tags: ['FallCo 2026', 'Transport'], comment: 'Paid by card' })
+  })
+
+  test.describe('on a phone', () => {
+    test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+    test('finance: the table scrolls inside its box, not the page, and the payment dialog works', async ({ page }) => {
+      await page.clock.setFixedTime(BUDGET_NOW)
+      await setupAuthMocks(page, 'member', budgetMocks('vp_finance', true))
+      await intercept(page)
+      await page.goto('/mc')
+      await expect(page.getByRole('table')).toContainText('Conference Hotel', { timeout: 10000 })
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+      // The account column leaves room for the months.
+      expect((await page.getByRole('rowheader').first().boundingBox())!.width).toBeLessThanOrEqual(140)
+      await page.getByRole('table').getByRole('button', { name: /6,500/ }).click()
+      const dialog = page.getByRole('dialog', { name: '6300 Conference Hotel' })
+      await dialog.getByLabel('Amount spent').fill('12')
+      await dialog.getByLabel('What it was').fill('Taxi')
+      await dialog.getByRole('button', { name: 'Add payment' }).click()
+      await expect.poll(async () => (await writes(page)).some((w) => w.method === 'POST' && w.url.includes('/rest/v1/mc_budget_payments'))).toBe(true)
+    })
   })
 
   test('finance: the VP Finance pastes lines from the budget sheet', async ({ page }) => {

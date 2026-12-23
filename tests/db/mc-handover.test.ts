@@ -2,7 +2,7 @@
 import { describe, it, expect, beforeAll } from "vitest";
 import type { PGlite } from "@electric-sql/pglite";
 import { freshDatabase, asUser } from "./harness";
-import { createUser, asUserCommit } from "./fixtures";
+import { createUser, asUserCommit, placeInExpaMc } from "./fixtures";
 
 let db: PGlite;
 const u: Record<string, string> = {};
@@ -18,6 +18,7 @@ const handoverTo = async () =>
 beforeAll(async () => {
   db = await freshDatabase();
   for (const n of ["oldMcp", "nextMcp", "mcvp", "outsider"]) u[n] = await createUser(db, n);
+  await placeInExpaMc(db, u.oldMcp, "PT");
   mcId = await asUserCommit(db, u.oldMcp, async () => (await db.query<{ id: string }>("select create_mc('AIESEC in Portugal', 'PT') as id")).rows[0].id);
   memberCode = (await db.query<{ member_code: string }>("select member_code from mcs where id = $1", [mcId])).rows[0].member_code;
   await asUserCommit(db, u.nextMcp, () => db.query("select join_mc($1)", [memberCode]));

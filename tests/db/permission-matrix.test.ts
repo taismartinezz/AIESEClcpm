@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import inventory from './permission-inventory.json';
 import type { PGlite } from '@electric-sql/pglite';
 import { freshDatabase, asUser } from './harness';
-import { addMember, asUserCommit, createLc, createUser, type Lc } from './fixtures';
+import { addMember, asUserCommit, createLc, createUser, placeInExpaMc, type Lc } from './fixtures';
 
 type Actor = { id: string | null; role: string; mc?: string; lc?: string; department?: string };
 type Row = Record<string, unknown>;
@@ -25,8 +25,10 @@ beforeAll(async () => {
   db = await freshDatabase();
   for (let m = 0; m < 2; m++) {
     const mcp = await createUser(db, `matrix-mcp-${m}`);
+    await placeInExpaMc(db, mcp, ['PT', 'EG'][m]);
     const mc = await asUserCommit(db, mcp, async () => (await db.query<{ id: string }>(
       'select create_mc($1, $2) as id', [`Matrix MC ${m}`, ['PT', 'EG'][m]])).rows[0].id);
+    await db.query('delete from expa_connections where user_id = $1', [mcp]);  // seeded again below with the others
     mcs.push(mc);
     actors.push({ id: mcp, role: 'mcp', mc });
     for (const role of ['member', 'vp_finance']) {
@@ -248,6 +250,7 @@ describe('two MCs × two LCs: complete row isolation', () => {
 const readCases = {
   _expa_id_free: "select _expa_id_free('lc', $1::text) as value",
   _expa_office_of: "select _expa_office_of($4, 'lc', 'president') as value",
+  _expa_placement_country: "select _expa_placement_country('lc') as value",
   auth_is_project_member: 'select auth_is_project_member($1) as value',
   auth_uid_is_sub_project_member: 'select auth_uid_is_sub_project_member($7) as value',
   auth_uid_shares_sub_project: 'select auth_uid_shares_sub_project($4) as value',
@@ -322,7 +325,7 @@ function assertRead(name: string, rows: Row[], a: Actor, s: Site) {
   switch (name) {
     case '_expa_id_free': case 'auth_uid_is_sub_project_member': case 'auth_uid_shares_sub_project':
     case 'can_manage_sub_project': case 'can_manage_tabling_slot': case 'has_pending_project_invite': case 'is_app_moderator': return scalar(false);
-    case '_expa_office_of': case 'find_team_member_id_by_email': case 'mc_in_country': return scalar(null);
+    case '_expa_office_of': case '_expa_placement_country': case 'find_team_member_id_by_email': case 'mc_in_country': return scalar(null);
     case 'auth_is_project_member': case 'can_see_layer': case 'in_lc_of_mc': return scalar(own);
     case 'can_approve_template': case 'can_use_outreach': case 'can_work_on_exchange': case 'can_work_on_partner': case 'partner_visible': return scalar(lcp || vp);
     case 'can_manage_member': return scalar(a.id ? a.id === s.people[3].id || lcp || vp : null);
@@ -449,6 +452,7 @@ describe('data function inventory', () => {
 
 const mutationCases = {
   accept_mcp_handover: 'select accept_mcp_handover($2) as value',
+  add_lc_to_mc: 'select add_lc_to_mc($2, $1) as value',
   adjust_goal_value: 'select adjust_goal_value($7, 1) as value',
   cancel_mcp_handover: 'select cancel_mcp_handover($2) as value',
   create_demo_lc: 'select create_demo_lc() as value',
